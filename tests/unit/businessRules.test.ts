@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
 
 import {
   analyzePropertyForFraud,
@@ -48,6 +51,16 @@ import {
   getPropertyDisplayCurrencies,
   computeRentalBreakdown,
 } from '../../src/utils/propertyPricing';
+import {
+  evaluateFavoriteAvailability,
+  LISTING_EXPIRATION_DAYS,
+} from '../../src/utils/propertyAvailability';
+import {
+  doesPropertyMatchSavedSearch,
+  normalizeAlertFrequency,
+  normalizeSavedSearchFilters,
+  suggestSavedSearchTitle,
+} from '../../src/utils/savedSearchMatcher';
 import type { Agent, Property, PropertyUserReport, User } from '../../src/types';
 
 function makeProperty(overrides: Partial<Property> = {}): Property {
@@ -616,5 +629,175 @@ describe('9. Unification et recalcul dynamique du taux de change USD/CDF', () =>
     assert.match(displayCdfAt3100.secondaryFormatted, /\$1[\s,\u202f]?000/);
   });
 });
+
+describe('10. Favoris (disponibilité & expiration 90j) & Recherches enregistrées', () => {
+  it('détecte avec précision les annonces disponibles, louées, vendues et expirées (> 90 jours)', () => {
+    const now = Date.parse('2026-11-28T12:00:00.000Z');
+    const freshDate = new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString();
+    const day89 = new Date(now - (LISTING_EXPIRATION_DAYS - 1) * 24 * 60 * 60 * 1000).toISOString();
+    const day91 = new Date(now - (LISTING_EXPIRATION_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString();
+
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ updatedAt: freshDate, createdAt: freshDate }), now).reason,
+      'available'
+    );
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ updatedAt: day89, createdAt: day89 }), now).reason,
+      'available'
+    );
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ updatedAt: day91, createdAt: day91 }), now).reason,
+      'expired'
+    );
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ listingStatus: 'RENTED', updatedAt: freshDate }), now).reason,
+      'rented'
+    );
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ availability_status: 'rented', updatedAt: freshDate }), now).reason,
+      'rented'
+    );
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ status: 'sold', updatedAt: freshDate }), now).reason,
+      'sold'
+    );
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ listingStatus: 'ARCHIVED', updatedAt: freshDate }), now).reason,
+      'expired'
+    );
+    assert.equal(
+      evaluateFavoriteAvailability(makeProperty({ published: false, updatedAt: freshDate }), now).reason,
+      'expired'
+    );
+  });
+
+  it('filtre et nomme correctement les recherches enregistrées avec fréquence immédiate ou quotidienne', () => {
+    assert.equal(normalizeAlertFrequency('daily'), 'daily');
+    assert.equal(normalizeAlertFrequency('quotidienne'), 'daily');
+    assert.equal(normalizeAlertFrequency('weekly'), 'instant');
+    assert.equal(normalizeAlertFrequency(undefined), 'instant');
+
+    const normalized = normalizeSavedSearchFilters({
+      status: 'for-rent',
+      type: 'apartment',
+      commune: 'Gombe',
+      maxPrice: 2500,
+      minBedrooms: 2,
+    });
+    assert.equal(normalized.commune, 'Gombe');
+    assert.equal(normalized.maxPrice, 2500);
+    assert.match(suggestSavedSearchTitle(normalized), /À louer.*Appartement.*Gombe/);
+
+    const now = Date.parse('2026-11-28T12:00:00.000Z');
+    const freshDate = new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    const matching = makeProperty({
+      status: 'for-rent',
+      type: 'apartment',
+      commune: 'Gombe',
+      price: 1900,
+      bedrooms: 3,
+      updatedAt: freshDate,
+      createdAt: freshDate,
+    });
+    const wrongPrice = makeProperty({
+      status: 'for-rent',
+      type: 'apartment',
+      commune: 'Gombe',
+      price: 3100,
+      bedrooms: 3,
+      updatedAt: freshDate,
+      createdAt: freshDate,
+    });
+    const rentedProp = makeProperty({
+      status: 'for-rent',
+      type: 'apartment',
+      commune: 'Gombe',
+      price: 1900,
+      bedrooms: 3,
+      listingStatus: 'RENTED',
+      updatedAt: freshDate,
+      createdAt: freshDate,
+    });
+
+    assert.equal(doesPropertyMatchSavedSearch(matching, normalized, now), true);
+    assert.equal(doesPropertyMatchSavedSearch(wrongPrice, normalized, now), false);
+    assert.equal(doesPropertyMatchSavedSearch(rentedProp, normalized, now), false);
+  });
+});
+
+describe('11. Règles des Hooks React (anti-régression erreur #310)', () => {
+  it('garantit qu aucun composant ou hook personnalisé n appelle de hook après un return ou dans une condition', () => {
+    const srcRoot = path.resolve(process.cwd(), 'src');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (full.endsWith('.tsx') || full.endsWith('.ts')) files.push(full);
+      }
+    };
+    walk(srcRoot);
+
+    const violations: string[] = [];
+    const isHookCall = (node: ts.Node): string | null => {
+      if (!ts.isCallExpression(node)) return null;
+      let name = '';
+      if (ts.isIdentifier(node.expression)) name = node.expression.text;
+      else if (ts.isPropertyAccessExpression(node.expression)) name = node.expression.name.text;
+      return /^use[A-Z0-9]/.test(name) ? name : null;
+    };
+
+    for (const file of files) {
+      const code = fs.readFileSync(file, 'utf8');
+      const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+      const visit = (node: ts.Node) => {
+        if (
+          (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) &&
+          node.body &&
+          ts.isBlock(node.body)
+        ) {
+          let firstReturnLine: number | null = null;
+          const scan = (n: ts.Node, inCond: boolean) => {
+            if (ts.isFunctionLike(n) && n !== node) return;
+            const isCond =
+              inCond ||
+              ts.isIfStatement(n) ||
+              ts.isConditionalExpression(n) ||
+              ts.isWhileStatement(n) ||
+              ts.isForStatement(n) ||
+              ts.isForOfStatement(n) ||
+              ts.isForInStatement(n) ||
+              ts.isSwitchStatement(n) ||
+              (ts.isBinaryExpression(n) &&
+                (n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+                  n.operatorToken.kind === ts.SyntaxKind.BarBarToken));
+
+            if (ts.isReturnStatement(n) && firstReturnLine === null) {
+              firstReturnLine = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
+            }
+            const hook = isHookCall(n);
+            if (hook) {
+              const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
+              if (firstReturnLine !== null) {
+                violations.push(`${path.relative(process.cwd(), file)}:${line} (${hook} après return ligne ${firstReturnLine})`);
+              } else if (inCond) {
+                violations.push(`${path.relative(process.cwd(), file)}:${line} (${hook} conditionnel)`);
+              }
+            }
+            ts.forEachChild(n, (c) => scan(c, isCond));
+          };
+          ts.forEachChild(node.body, (stmt) => scan(stmt, false));
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+
+    assert.deepEqual(violations, []);
+  });
+});
+
+
 
 

@@ -161,7 +161,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({ onNavigatePath }) => {
       <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
         <button
           type="button"
-          onClick={() => onNavigatePath('/favoris')}
+          onClick={() => onNavigatePath('/compte/favoris')}
           className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer text-left"
         >
           <div className="flex items-center gap-3">

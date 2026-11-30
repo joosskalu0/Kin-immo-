@@ -288,9 +288,27 @@ export interface SavedSearch {
   userId: string;
   title: string;
   filters: PropertyFilters;
-  notifyFrequency: 'instant' | 'daily' | 'weekly' | 'never';
+  notifyFrequency: 'instant' | 'daily';
+  isActive?: boolean;
   createdAt: string;
-  lastNotifiedAt?: string;
+  updatedAt?: string;
+  lastCheckedAt?: string | null;
+  lastNotifiedAt?: string | null;
+  lastMatchedCount?: number;
+}
+
+export interface InAppAlertNotification {
+  id: string;
+  userId: string;
+  savedSearchId?: string | null;
+  propertyId?: string | null;
+  type: 'search_alert' | 'favorite_status' | 'system';
+  title: string;
+  message: string;
+  link?: string | null;
+  isRead: boolean;
+  metadata?: Record<string, any> | null;
+  createdAt: string;
 }
 
 export interface LeadRequest {

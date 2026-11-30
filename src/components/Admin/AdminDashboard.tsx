@@ -46,7 +46,10 @@ import {
   ShieldAlert,
   AlertOctagon,
   Film,
-  BookOpen
+  BookOpen,
+  Bell,
+  Copy,
+  Play
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { mysqlApi, DEFAULT_CONTACT_SETTINGS } from '../../services/mysqlApi';
@@ -223,6 +226,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'currency' | 'billing' | 'server'>('general');
 
+  // Moteur d'alertes recherches enregistrées (P2)
+  const [alertsAdminStats, setAlertsAdminStats] = useState<{
+    totalSearches: number;
+    activeSearches: number;
+    instantSearches: number;
+    dailySearches: number;
+    totalDeliveries: number;
+    lastRunAt: string | null;
+    lastDeliveryAt: string | null;
+    cronSecretConfigured: boolean;
+    emailConfigured: boolean;
+  } | null>(null);
+  const [isLoadingAlertsStats, setIsLoadingAlertsStats] = useState(false);
+  const [isRunningAlertsTest, setIsRunningAlertsTest] = useState(false);
+  const [alertsTestFrequency, setAlertsTestFrequency] = useState<'all' | 'instant' | 'daily'>('all');
+  const [alertsTestResult, setAlertsTestResult] = useState<{
+    checkedSearches: number;
+    triggeredSearches: number;
+    matchedListingsCount: number;
+    inAppCreated: number;
+    emailsSent: number;
+    ranAt?: string;
+    frequency?: string;
+  } | null>(null);
+  const [copiedCronCmd, setCopiedCronCmd] = useState(false);
+
   // Search & Filter states
   const [propertySearch, setPropertySearch] = useState('');
   const [propertyCommune, setPropertyCommune] = useState('all');
@@ -338,11 +367,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       } catch (conciergeErr) {
         console.warn('Erreur chargement conciergerie admin:', conciergeErr);
       }
+      // 9. Statistiques du moteur d'alertes (P2)
+      try {
+        const alertsRes = await mysqlApi.getAdminAlertsStats();
+        if (alertsRes.success && (alertsRes.stats || alertsRes.data?.stats)) {
+          setAlertsAdminStats(alertsRes.stats || alertsRes.data?.stats);
+        }
+      } catch {
+        // ignore non-blocking stats failure
+      }
     } catch (error) {
       console.warn('Erreur lors du chargement des données MySQL', error);
       setBackendStatus('disconnected');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleRefreshAlertsStats = async () => {
+    setIsLoadingAlertsStats(true);
+    try {
+      const res = await mysqlApi.getAdminAlertsStats();
+      if (res.success && (res.stats || res.data?.stats)) {
+        setAlertsAdminStats(res.stats || res.data?.stats);
+      } else {
+        showNotification('error', res.message || 'Impossible de charger les statistiques des alertes.');
+      }
+    } finally {
+      setIsLoadingAlertsStats(false);
+    }
+  };
+
+  const handleRunAlertsTest = async () => {
+    setIsRunningAlertsTest(true);
+    try {
+      const res = await mysqlApi.runAdminAlerts({
+        frequency: alertsTestFrequency,
+        forceDaily: true,
+      });
+      if (res.success) {
+        const payload = res.data || res;
+        setAlertsTestResult({
+          checkedSearches: Number(payload.checkedSearches || 0),
+          triggeredSearches: Number(payload.triggeredSearches || 0),
+          matchedListingsCount: Number(payload.matchedListingsCount || 0),
+          inAppCreated: Number(payload.inAppCreated || 0),
+          emailsSent: Number(payload.emailsSent || 0),
+          ranAt: payload.ranAt,
+          frequency: payload.frequency || alertsTestFrequency,
+        });
+        showNotification(
+          'success',
+          `Alertes exécutées : ${Number(payload.inAppCreated || 0)} notification(s) et ${Number(payload.emailsSent || 0)} e-mail(s) envoyé(s).`
+        );
+        const statsRes = await mysqlApi.getAdminAlertsStats();
+        if (statsRes.success && (statsRes.stats || statsRes.data?.stats)) {
+          setAlertsAdminStats(statsRes.stats || statsRes.data?.stats);
+        }
+      } else {
+        showNotification('error', res.message || "Erreur lors de l'exécution des alertes.");
+      }
+    } finally {
+      setIsRunningAlertsTest(false);
     }
   };
 
@@ -2567,63 +2653,240 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             )}
 
-            {/* SUBTAB 4 : HÉBERGEMENT HOSTINGER & MYSQL */}
+            {/* SUBTAB 4 : HÉBERGEMENT HOSTINGER, MYSQL & TÂCHE CRON ALERTES */}
             {settingsSubTab === 'server' && (
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 space-y-6">
-                <div>
-                  <h4 className="text-sm font-bold text-white uppercase tracking-wider">Infrastructure Hostinger & Base MySQL</h4>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Vérification de l'état de l'environnement de production sur votre serveur Hostinger.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                    <span className="text-slate-400 font-bold text-[11px]">Serveur Base de Données</span>
-                    <div className="flex items-center gap-2">
-                      <span className={`w-2.5 h-2.5 rounded-full ${backendStatus === 'connected' ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'}`} />
-                      <span className="font-bold text-white">MySQL (Hostinger)</span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 font-mono">Hôte: localhost:3306</div>
+              <div className="space-y-6">
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 space-y-6">
+                  <div>
+                    <h4 className="text-sm font-bold text-white uppercase tracking-wider">Infrastructure Hostinger & Base MySQL</h4>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Vérification de l'état de l'environnement de production sur votre serveur Hostinger.
+                    </p>
                   </div>
 
-                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                    <span className="text-slate-400 font-bold text-[11px]">Serveur API Backend</span>
-                    <div className="flex items-center gap-2">
-                      <Server className="w-4 h-4 text-emerald-400" />
-                      <span className="font-bold text-white">Node.js Express</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                      <span className="text-slate-400 font-bold text-[11px]">Serveur Base de Données</span>
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2.5 h-2.5 rounded-full ${backendStatus === 'connected' ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'}`} />
+                        <span className="font-bold text-white">MySQL (Hostinger)</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">Hôte: localhost:3306</div>
                     </div>
-                    <div className="text-[11px] text-slate-400 font-mono">Port API: 5000</div>
+
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                      <span className="text-slate-400 font-bold text-[11px]">Serveur API Backend</span>
+                      <div className="flex items-center gap-2">
+                        <Server className="w-4 h-4 text-emerald-400" />
+                        <span className="font-bold text-white">Node.js Express</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">Port API: 5000</div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                      <span className="text-slate-400 font-bold text-[11px]">Sécurité & Authentification</span>
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-amber-400" />
+                        <span className="font-bold text-white">JWT + Bcrypt (10 rounds)</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">Zero-leak frontend</div>
+                    </div>
                   </div>
 
-                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                    <span className="text-slate-400 font-bold text-[11px]">Sécurité & Authentification</span>
-                    <div className="flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-amber-400" />
-                      <span className="font-bold text-white">JWT + Bcrypt (10 rounds)</span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 font-mono">Zero-leak frontend</div>
+                  <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800/80 text-xs text-slate-400 space-y-1 leading-relaxed">
+                    <p className="font-bold text-slate-300">Rappels pour Hostinger :</p>
+                    <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-400">
+                      <li>Le site public et le panneau admin sont servis depuis le dossier <code>public_html/</code> avec le fichier <code>.htaccess</code>.</li>
+                      <li>L'API tourne sur Node.js dans son propre répertoire sécurisé avec le fichier <code>.env</code> contenant le mot de passe MySQL.</li>
+                      <li>Vous pouvez accéder à <strong>phpMyAdmin</strong> à tout moment depuis le hPanel pour consulter ou exporter les tables MySQL.</li>
+                    </ul>
+                  </div>
+
+                  <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
+                    <button
+                      type="button"
+                      onClick={loadAllAdminData}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-2 transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Tester la connexion MySQL</span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800/80 text-xs text-slate-400 space-y-1 leading-relaxed">
-                  <p className="font-bold text-slate-300">Rappels pour Hostinger :</p>
-                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-400">
-                    <li>Le site public et le panneau admin sont servis depuis le dossier <code>public_html/</code> avec le fichier <code>.htaccess</code>.</li>
-                    <li>L'API tourne sur Node.js dans son propre répertoire sécurisé avec le fichier <code>.env</code> contenant le mot de passe MySQL.</li>
-                    <li>Vous pouvez accéder à <strong>phpMyAdmin</strong> à tout moment depuis le hPanel pour consulter ou exporter les tables MySQL.</li>
-                  </ul>
-                </div>
+                {/* MOTEUR D'ALERTES & TÂCHE EXTERNE (P2) */}
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-2xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                        <Bell className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold text-white uppercase tracking-wider">
+                          Moteur d'Alertes Recherches & Tâche Cron Externe (P2)
+                        </h4>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Exécution des notifications dans l'application et e-mails pour les recherches enregistrées (immédiates et quotidiennes).
+                        </p>
+                      </div>
+                    </div>
 
-                <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
-                  <button
-                    type="button"
-                    onClick={loadAllAdminData}
-                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-2 transition-colors"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Tester la connexion MySQL</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleRefreshAlertsStats}
+                      disabled={isLoadingAlertsStats}
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-2 transition-colors self-start sm:self-auto"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 text-blue-400 ${isLoadingAlertsStats ? 'animate-spin' : ''}`} />
+                      <span>Actualiser</span>
+                    </button>
+                  </div>
+
+                  {/* Indicateurs */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-1">
+                      <span className="text-slate-400 font-bold text-[11px]">Recherches actives</span>
+                      <div className="text-xl font-black text-white">
+                        {alertsAdminStats ? alertsAdminStats.activeSearches : '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {alertsAdminStats
+                          ? `${alertsAdminStats.instantSearches} immédiates · ${alertsAdminStats.dailySearches} quotidiennes`
+                          : 'Chargement...'}
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-1">
+                      <span className="text-slate-400 font-bold text-[11px]">Alertes délivrées</span>
+                      <div className="text-xl font-black text-emerald-400">
+                        {alertsAdminStats ? alertsAdminStats.totalDeliveries : '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Dédupliquées par bien & recherche
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-1">
+                      <span className="text-slate-400 font-bold text-[11px]">Sécurité tâche externe</span>
+                      <div className="flex items-center gap-1.5 font-bold text-white pt-0.5">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            alertsAdminStats?.cronSecretConfigured ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                        />
+                        <span>
+                          {alertsAdminStats?.cronSecretConfigured ? 'CRON_SECRET configuré' : 'CRON_SECRET manquant'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {alertsAdminStats?.emailConfigured ? 'Envoi e-mail SMTP/Resend prêt' : 'Mode aperçu local (SMTP non défini)'}
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-1">
+                      <span className="text-slate-400 font-bold text-[11px]">Dernière vérification</span>
+                      <div className="text-sm font-bold text-white pt-0.5">
+                        {alertsAdminStats?.lastRunAt
+                          ? new Date(alertsAdminStats.lastRunAt).toLocaleString('fr-FR', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'Jamais exécutée'}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {alertsAdminStats?.lastDeliveryAt
+                          ? `Dernier envoi : ${new Date(alertsAdminStats.lastDeliveryAt).toLocaleDateString('fr-FR')}`
+                          : 'Aucun envoi enregistré'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Instructions Cron Hostinger */}
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-200">
+                        Commande Cron externe (hPanel Hostinger → Tâches Cron, toutes les 10–15 min)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cmd = `curl -s -X POST -H "X-Cron-Secret: VOTRE_CRON_SECRET" ${window.location.origin}/api/alerts/process`;
+                          navigator.clipboard?.writeText(cmd).then(() => {
+                            setCopiedCronCmd(true);
+                            setTimeout(() => setCopiedCronCmd(false), 2500);
+                          }).catch(() => {});
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 flex items-center gap-1.5 transition-colors"
+                      >
+                        {copiedCronCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
+                        <span>{copiedCronCmd ? 'Copié' : 'Copier'}</span>
+                      </button>
+                    </div>
+                    <pre className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-[11px] font-mono text-emerald-300 overflow-x-auto">
+{`curl -s -X POST -H "X-Cron-Secret: VOTRE_CRON_SECRET" ${typeof window !== 'undefined' ? window.location.origin : 'https://www.kinimmo.com'}/api/alerts/process`}
+                    </pre>
+                    <p className="text-[11px] text-slate-400">
+                      Définissez <code className="text-slate-300 font-mono">CRON_SECRET</code> dans le fichier <code className="text-slate-300 font-mono">.env</code> du serveur.
+                      La tâche traite les recherches <strong>immédiates</strong> à chaque appel et les recherches <strong>quotidiennes</strong> toutes les 24h (ou utilisez <code className="text-slate-300 font-mono">?frequency=instant</code> / <code className="text-slate-300 font-mono">?frequency=daily</code>).
+                    </p>
+                  </div>
+
+                  {/* Test manuel Admin */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-bold text-slate-300">Portée du test :</label>
+                      <select
+                        value={alertsTestFrequency}
+                        onChange={(e) => setAlertsTestFrequency(e.target.value as 'all' | 'instant' | 'daily')}
+                        className="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-semibold rounded-xl px-3 py-2 focus:outline-none focus:border-blue-500"
+                      >
+                        <option value="all">Immédiates + Quotidiennes</option>
+                        <option value="instant">Immédiates uniquement</option>
+                        <option value="daily">Quotidiennes uniquement</option>
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleRunAlertsTest}
+                      disabled={isRunningAlertsTest}
+                      className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 transition-colors"
+                    >
+                      {isRunningAlertsTest ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isRunningAlertsTest ? 'Exécution en cours...' : "Tester l'exécution des alertes"}</span>
+                    </button>
+                  </div>
+
+                  {alertsTestResult && (
+                    <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 text-xs text-emerald-100 grid grid-cols-2 sm:grid-cols-5 gap-3">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-emerald-400 block">Recherches vérifiées</span>
+                        <span className="text-base font-black">{alertsTestResult.checkedSearches}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-emerald-400 block">Recherches déclenchées</span>
+                        <span className="text-base font-black">{alertsTestResult.triggeredSearches}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-emerald-400 block">Annonces correspondantes</span>
+                        <span className="text-base font-black">{alertsTestResult.matchedListingsCount}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-emerald-400 block">Notifs in-app créées</span>
+                        <span className="text-base font-black">{alertsTestResult.inAppCreated}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-emerald-400 block">E-mails envoyés</span>
+                        <span className="text-base font-black">{alertsTestResult.emailsSent}</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

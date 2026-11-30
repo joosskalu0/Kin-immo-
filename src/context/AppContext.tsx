@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import {
   Property,
@@ -22,6 +22,7 @@ import {
   AgencyTransaction,
   PaymentMethodConfig,
   InAppBillingNotification,
+  InAppAlertNotification,
   BlogArticle,
   LegalDocument,
   LegalDocumentSlug
@@ -109,6 +110,7 @@ import { getAdminCredentials, saveAdminCredentials } from '../lib/adminCredentia
 import { parsePropertyIdFromUrl, resolvePropertyBySlugOrId, updateBrowserUrlForProperty } from '../utils/shareUtils';
 import { dispatchAppNavigate } from '../utils/navigation';
 import { readStoredWishlist, writeStoredWishlist } from '../utils/offlineCache';
+import { normalizeAlertFrequency, normalizeSavedSearchFilters } from '../utils/savedSearchMatcher';
 
 interface AppContextType {
   language: LanguageCode;
@@ -237,6 +239,7 @@ interface AppContextType {
   runSubscriptionExpirationAudit: () => { downgradedCount: number; hiddenListingsCount: number; expiringSoonCount: number };
 
   wishlist: string[];
+  favoriteProperties: Property[];
   toggleWishlist: (propertyId: string) => void;
 
   compareList: string[];
@@ -244,8 +247,22 @@ interface AppContextType {
   clearCompare: () => void;
 
   savedSearches: SavedSearch[];
-  addSavedSearch: (title: string, notifyFrequency: SavedSearch['notifyFrequency']) => void;
-  deleteSavedSearch: (id: string) => void;
+  addSavedSearch: (
+    title: string,
+    notifyFrequency: SavedSearch['notifyFrequency'],
+    customFilters?: Partial<PropertyFilters>
+  ) => Promise<SavedSearch | null>;
+  updateSavedSearch: (
+    id: string,
+    updates: Partial<Pick<SavedSearch, 'title' | 'filters' | 'notifyFrequency' | 'isActive'>>
+  ) => Promise<boolean>;
+  deleteSavedSearch: (id: string) => Promise<void>;
+
+  inAppAlertNotifications: InAppAlertNotification[];
+  refreshAlertNotifications: () => Promise<void>;
+  markAlertNotificationRead: (id: string) => Promise<void>;
+  markAllAlertNotificationsRead: () => Promise<void>;
+  deleteAlertNotification: (id: string) => Promise<void>;
 
   leads: LeadRequest[];
   addLeadRequest: (lead: Omit<LeadRequest, 'id' | 'createdAt' | 'status'>) => void;
@@ -579,9 +596,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const GUEST_SAVED_SEARCHES_KEY = 'kinimmo_guest_saved_searches_v1';
   const [wishlist, setWishlist] = useState<string[]>(() => readStoredWishlist());
+  const [serverFavoritesMap, setServerFavoritesMap] = useState<Record<string, Property>>({});
   const [compareList, setCompareList] = useState<string[]>([]);
-  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>(() => {
+    try {
+      const raw = localStorage.getItem(GUEST_SAVED_SEARCHES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [inAppAlertNotifications, setInAppAlertNotifications] = useState<InAppAlertNotification[]>([]);
 
   const [leads, setLeads] = useState<LeadRequest[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -2481,8 +2510,123 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Wishlist Actions
+  const saveGuestSearchesLocally = (list: SavedSearch[]) => {
+    try {
+      localStorage.setItem(GUEST_SAVED_SEARCHES_KEY, JSON.stringify(list));
+    } catch {}
+  };
+
+  const refreshAlertNotifications = useCallback(async () => {
+    if (!user?.id) {
+      setInAppAlertNotifications([]);
+      return;
+    }
+    try {
+      const res = await mysqlApi.getInAppAlertNotifications();
+      if (res?.success && Array.isArray(res.notifications)) {
+        setInAppAlertNotifications(res.notifications);
+      }
+    } catch {}
+  }, [user?.id]);
+
+  // Synchronisation automatique des favoris, recherches enregistrées et alertes à la connexion
+  useEffect(() => {
+    let active = true;
+    if (!user?.id) {
+      setServerFavoritesMap({});
+      setInAppAlertNotifications([]);
+      return () => {
+        active = false;
+      };
+    }
+
+    const localIds = readStoredWishlist();
+    const syncFavs = localIds.length > 0
+      ? mysqlApi.syncFavorites(localIds)
+      : mysqlApi.getFavorites();
+
+    syncFavs
+      .then((res) => {
+        if (!active || !res?.success) return;
+        const favList: Property[] = Array.isArray(res.favorites) ? res.favorites : [];
+        const ids: string[] = Array.isArray(res.propertyIds)
+          ? res.propertyIds
+          : favList.map((f) => f.id).filter(Boolean);
+        const mergedIds = Array.from(new Set([...ids, ...localIds]));
+        setWishlist(mergedIds);
+        writeStoredWishlist(mergedIds);
+        const mapObj: Record<string, Property> = {};
+        for (const fav of favList) {
+          if (fav?.id) mapObj[fav.id] = fav;
+        }
+        setServerFavoritesMap(mapObj);
+      })
+      .catch(() => {});
+
+    (async () => {
+      try {
+        let guestSearches: SavedSearch[] = [];
+        try {
+          const raw = localStorage.getItem(GUEST_SAVED_SEARCHES_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) guestSearches = parsed;
+          }
+        } catch {}
+
+        if (guestSearches.length > 0) {
+          for (const gs of guestSearches.slice(0, 20)) {
+            await mysqlApi.createSavedSearch({
+              title: gs.title,
+              filters: gs.filters || {},
+              notifyFrequency: normalizeAlertFrequency(gs.notifyFrequency),
+              isActive: gs.isActive !== false,
+            }).catch(() => {});
+          }
+          try {
+            localStorage.removeItem(GUEST_SAVED_SEARCHES_KEY);
+          } catch {}
+        }
+
+        const ssRes = await mysqlApi.getSavedSearches();
+        if (active && ssRes?.success && Array.isArray(ssRes.savedSearches)) {
+          setSavedSearches(ssRes.savedSearches);
+        }
+      } catch {}
+    })();
+
+    refreshAlertNotifications();
+
+    return () => {
+      active = false;
+    };
+  }, [user?.id, refreshAlertNotifications]);
+
+  // Liste complète des favoris (catalogue actif + biens archivés/loués/vendus retournés par l'API)
+  const favoriteProperties = useMemo(() => {
+    const byId = new Map<string, Property>();
+    for (const p of properties) {
+      byId.set(p.id, p);
+    }
+    return wishlist
+      .map((id) => {
+        const fromCatalog = byId.get(id);
+        const fromServer = serverFavoritesMap[id];
+        if (fromCatalog && fromServer) {
+          return {
+            ...fromServer,
+            ...fromCatalog,
+            availability_status: fromCatalog.availability_status || fromServer.availability_status,
+          };
+        }
+        return fromCatalog || fromServer || null;
+      })
+      .filter((p): p is Property => Boolean(p));
+  }, [wishlist, properties, serverFavoritesMap]);
+
+  // Wishlist Actions (1-appui local + persistance MySQL si connecté)
   const toggleWishlist = (propertyId: string) => {
+    const alreadyFavorited = wishlist.includes(propertyId);
     setWishlist((prev) => {
       const next = prev.includes(propertyId)
         ? prev.filter((id) => id !== propertyId)
@@ -2490,6 +2634,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       writeStoredWishlist(next);
       return next;
     });
+
+    if (user?.id) {
+      const req = alreadyFavorited
+        ? mysqlApi.removeFavorite(propertyId)
+        : mysqlApi.addFavorite(propertyId);
+      req
+        .then(() => mysqlApi.getFavorites())
+        .then((res) => {
+          if (res?.success && Array.isArray(res.favorites)) {
+            const mapObj: Record<string, Property> = {};
+            for (const fav of res.favorites) {
+              if (fav?.id) mapObj[fav.id] = fav;
+            }
+            setServerFavoritesMap(mapObj);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   // Compare Actions
@@ -2507,21 +2669,104 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCompareList([]);
   };
 
-  // Saved Search Actions
-  const addSavedSearch = (title: string, notifyFrequency: SavedSearch['notifyFrequency']) => {
+  // Saved Search Actions (persistées en MySQL si connecté, sinon localStorage puis fusionnées)
+  const addSavedSearch = async (
+    title: string,
+    notifyFrequency: SavedSearch['notifyFrequency'],
+    customFilters?: Partial<PropertyFilters>
+  ): Promise<SavedSearch | null> => {
+    const cleanTitle = (title || '').trim() || `${filters.commune || 'Kinshasa'} - ${filters.type || 'Tous biens'}`;
+    const normalizedFilters = normalizeSavedSearchFilters(customFilters || filters);
+    const normalizedFreq = normalizeAlertFrequency(notifyFrequency);
+
+    if (user?.id) {
+      try {
+        const res = await mysqlApi.createSavedSearch({
+          title: cleanTitle,
+          filters: normalizedFilters,
+          notifyFrequency: normalizedFreq,
+          isActive: true,
+        });
+        if (res?.success && res.savedSearch) {
+          setSavedSearches((prev) => [res.savedSearch, ...prev]);
+          return res.savedSearch;
+        }
+      } catch {}
+    }
+
     const newSearch: SavedSearch = {
       id: `search_${Date.now()}`,
       userId: user?.id || 'guest',
-      title: title || `${filters.city || 'Toutes Villes'} - ${filters.type}`,
-      filters: { ...filters },
-      notifyFrequency,
+      title: cleanTitle,
+      filters: normalizedFilters,
+      notifyFrequency: normalizedFreq,
+      isActive: true,
       createdAt: new Date().toISOString(),
     };
-    setSavedSearches((prev) => [newSearch, ...prev]);
+    setSavedSearches((prev) => {
+      const next = [newSearch, ...prev];
+      if (!user?.id) saveGuestSearchesLocally(next);
+      return next;
+    });
+    return newSearch;
   };
 
-  const deleteSavedSearch = (id: string) => {
-    setSavedSearches((prev) => prev.filter((s) => s.id !== id));
+  const updateSavedSearch = async (
+    id: string,
+    updates: Partial<Pick<SavedSearch, 'title' | 'filters' | 'notifyFrequency' | 'isActive'>>
+  ): Promise<boolean> => {
+    if (user?.id) {
+      try {
+        const res = await mysqlApi.updateSavedSearch(id, updates);
+        if (res?.success && res.savedSearch) {
+          setSavedSearches((prev) => prev.map((s) => (s.id === id ? res.savedSearch : s)));
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+
+    setSavedSearches((prev) => {
+      const next = prev.map((s) => (s.id === id ? { ...s, ...updates } : s));
+      if (!user?.id) saveGuestSearchesLocally(next);
+      return next;
+    });
+    return true;
+  };
+
+  const deleteSavedSearch = async (id: string) => {
+    setSavedSearches((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (!user?.id) saveGuestSearchesLocally(next);
+      return next;
+    });
+    if (user?.id) {
+      mysqlApi.deleteSavedSearch(id).catch(() => {});
+    }
+  };
+
+  const markAlertNotificationRead = async (id: string) => {
+    setInAppAlertNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
+    );
+    if (user?.id) {
+      mysqlApi.markInAppAlertNotificationRead(id).catch(() => {});
+    }
+  };
+
+  const markAllAlertNotificationsRead = async () => {
+    setInAppAlertNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    if (user?.id) {
+      mysqlApi.markAllInAppAlertNotificationsRead().catch(() => {});
+    }
+  };
+
+  const deleteAlertNotification = async (id: string) => {
+    setInAppAlertNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (user?.id) {
+      mysqlApi.deleteInAppAlertNotification(id).catch(() => {});
+    }
   };
 
   // Leads Actions
@@ -3308,13 +3553,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refundManualInvoice,
         runSubscriptionExpirationAudit,
         wishlist,
+        favoriteProperties,
         toggleWishlist,
         compareList,
         toggleCompare,
         clearCompare,
         savedSearches,
         addSavedSearch,
+        updateSavedSearch,
         deleteSavedSearch,
+        inAppAlertNotifications,
+        refreshAlertNotifications,
+        markAlertNotificationRead,
+        markAllAlertNotificationsRead,
+        deleteAlertNotification,
         leads,
         addLeadRequest,
         updateLeadStatus,

@@ -7,6 +7,7 @@ const { authenticateToken } = require('../middleware/auth');
 router.use(authenticateToken);
 
 router.get('/', favoritesController.getUserFavorites);
+router.post('/sync', favoritesController.syncFavorites);
 router.post('/:propertyId', favoritesController.addFavorite);
 router.delete('/:propertyId', favoritesController.removeFavorite);
 router.get('/check/:propertyId', favoritesController.checkFavorite);

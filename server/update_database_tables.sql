@@ -427,4 +427,53 @@ CREATE TABLE IF NOT EXISTS `trust_notifications` (
   CONSTRAINT `fk_trust_notif_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `saved_searches` (
+  `id` VARCHAR(64) NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `title` VARCHAR(160) NOT NULL,
+  `filters_json` JSON NOT NULL,
+  `notify_frequency` ENUM('instant', 'daily') NOT NULL DEFAULT 'instant',
+  `is_active` BOOLEAN NOT NULL DEFAULT TRUE,
+  `last_checked_at` TIMESTAMP NULL DEFAULT NULL,
+  `last_notified_at` TIMESTAMP NULL DEFAULT NULL,
+  `last_matched_count` INT NOT NULL DEFAULT 0,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `idx_saved_searches_user` (`user_id`),
+  INDEX `idx_saved_searches_active_freq` (`is_active`, `notify_frequency`),
+  CONSTRAINT `fk_saved_searches_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `in_app_notifications` (
+  `id` VARCHAR(64) NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `saved_search_id` VARCHAR(64) DEFAULT NULL,
+  `property_id` VARCHAR(64) DEFAULT NULL,
+  `type` ENUM('search_alert', 'favorite_status', 'system') NOT NULL DEFAULT 'search_alert',
+  `title` VARCHAR(255) NOT NULL,
+  `message` TEXT NOT NULL,
+  `link` VARCHAR(500) DEFAULT NULL,
+  `metadata` JSON DEFAULT NULL,
+  `is_read` BOOLEAN NOT NULL DEFAULT FALSE,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `idx_in_app_notif_user_read` (`user_id`, `is_read`, `created_at`),
+  CONSTRAINT `fk_in_app_notif_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `alert_deliveries` (
+  `id` VARCHAR(64) NOT NULL,
+  `saved_search_id` VARCHAR(64) NOT NULL,
+  `property_id` VARCHAR(64) NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `channel` ENUM('in_app', 'email', 'both') NOT NULL DEFAULT 'both',
+  `sent_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `unique_search_property_delivery` (`saved_search_id`, `property_id`),
+  INDEX `idx_alert_deliveries_user` (`user_id`, `sent_at`),
+  CONSTRAINT `fk_alert_deliveries_search` FOREIGN KEY (`saved_search_id`) REFERENCES `saved_searches` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_alert_deliveries_property` FOREIGN KEY (`property_id`) REFERENCES `properties` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

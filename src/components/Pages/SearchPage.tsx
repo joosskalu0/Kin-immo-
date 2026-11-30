@@ -5,7 +5,19 @@ import { SearchWidget } from '../SearchWidget';
 import { PropertyCard } from '../PropertyCard';
 import { EmptyState, PageHeaderBar } from '../StateFeedback';
 import { buildSearchPath } from '../../utils/navigation';
-import { ArrowUpDown, BookmarkCheck, Map as MapIcon, Search } from 'lucide-react';
+import {
+  formatSavedSearchSummaryParts,
+  suggestSavedSearchTitle,
+} from '../../utils/savedSearchMatcher';
+import {
+  ArrowUpDown,
+  Bell,
+  BookmarkCheck,
+  CheckCircle2,
+  Map as MapIcon,
+  Search,
+  X,
+} from 'lucide-react';
 
 interface SearchPageProps {
   sortedProperties: Property[];
@@ -18,7 +30,11 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onNavigatePath,
   onShareProperty,
 }) => {
-  const { filters, setFilters, resetFilters, addSavedSearch } = useApp();
+  const { user, filters, setFilters, resetFilters, addSavedSearch } = useApp();
+  const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
+  const [searchTitle, setSearchTitle] = useState('');
+  const [notifyFrequency, setNotifyFrequency] = useState<'instant' | 'daily'>('instant');
+  const [isSaving, setIsSaving] = useState(false);
   const [alertSaved, setAlertSaved] = useState(false);
 
   const shareUrl =
@@ -31,17 +47,26 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         })}`
       : '';
 
-  const handleQuickCreateAlert = () => {
-    const label = [
-      filters.status === 'for-rent' ? 'Location' : filters.status === 'for-sale' ? 'Achat' : 'Recherche',
-      filters.commune && filters.commune !== 'all' ? filters.commune : 'Kinshasa',
-      filters.type && filters.type !== 'all' ? filters.type : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    addSavedSearch(label, 'instant');
-    setAlertSaved(true);
-    setTimeout(() => setAlertSaved(false), 3000);
+  const filterSummaryParts = formatSavedSearchSummaryParts(filters);
+
+  const openSaveModal = () => {
+    setSearchTitle(suggestSavedSearchTitle(filters));
+    setNotifyFrequency('instant');
+    setIsSaveModalOpen(true);
+  };
+
+  const handleConfirmSaveSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      await addSavedSearch(searchTitle.trim() || suggestSavedSearchTitle(filters), notifyFrequency, filters);
+      setIsSaveModalOpen(false);
+      setAlertSaved(true);
+      setTimeout(() => setAlertSaved(false), 5000);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -101,14 +126,35 @@ export const SearchPage: React.FC<SearchPageProps> = ({
 
           <button
             type="button"
-            onClick={handleQuickCreateAlert}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+            onClick={openSaveModal}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
           >
             <BookmarkCheck className="w-4 h-4" />
-            <span>{alertSaved ? 'Alerte créée !' : 'Recevoir une alerte'}</span>
+            <span>Enregistrer cette recherche</span>
           </button>
         </div>
       </div>
+
+      {alertSaved && (
+        <div
+          role="status"
+          className="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 text-[#1D4ED8] font-bold">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              Recherche enregistrée ! {user ? 'Vous recevrez des alertes dans l’application et par e-mail.' : 'Connectez-vous pour activer les notifications par e-mail.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigatePath('/alertes')}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white font-bold text-xs shrink-0 cursor-pointer"
+          >
+            Gérer mes alertes
+          </button>
+        </div>
+      )}
 
       {/* Résultats ou état vide avec action suivante */}
       {sortedProperties.length === 0 ? (
@@ -130,6 +176,125 @@ export const SearchPage: React.FC<SearchPageProps> = ({
               onShare={onShareProperty}
             />
           ))}
+        </div>
+      )}
+
+      {/* Modale de sauvegarde nommée d'une recherche avec choix de fréquence */}
+      {isSaveModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsSaveModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="save-search-modal-title"
+            className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="save-search-modal-title" className="text-base font-extrabold text-slate-900">
+                  Enregistrer cette recherche
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Donnez un nom à votre recherche et choisissez la fréquence d’alerte.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSaveModalOpen(false)}
+                aria-label="Fermer"
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmSaveSearch} className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="saved-search-name" className="block text-xs font-bold text-slate-700">
+                  Nom de la recherche
+                </label>
+                <input
+                  id="saved-search-name"
+                  type="text"
+                  required
+                  maxLength={160}
+                  value={searchTitle}
+                  onChange={(e) => setSearchTitle(e.target.value)}
+                  placeholder="Ex: Appartement 3 ch. à Gombe"
+                  className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#1D4ED8]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <span className="block text-xs font-bold text-slate-700">Filtres inclus</span>
+                <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                  {filterSummaryParts.join(' · ')}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-xs font-bold text-slate-700">Fréquence des alertes</span>
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setNotifyFrequency('instant')}
+                    className={`min-h-[42px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      notifyFrequency === 'instant'
+                        ? 'bg-white text-[#1D4ED8] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Immédiate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifyFrequency('daily')}
+                    className={`min-h-[42px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      notifyFrequency === 'daily'
+                        ? 'bg-white text-[#1D4ED8] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Quotidienne
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  {notifyFrequency === 'instant'
+                    ? 'Alerte dans l’application et par e-mail dès qu’un nouveau bien correspond.'
+                    : 'Un récapitulatif quotidien groupé des nouvelles annonces correspondantes.'}
+                </p>
+              </div>
+
+              {!user && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                  <Bell className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Cette recherche sera mémorisée sur votre appareil et synchronisée automatiquement dès votre connexion pour recevoir les e-mails.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsSaveModalOpen(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#0B3EA8] text-white font-bold text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {isSaving ? 'Enregistrement...' : 'Enregistrer l’alerte'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

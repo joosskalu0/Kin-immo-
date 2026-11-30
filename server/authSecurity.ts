@@ -350,6 +350,15 @@ export function csrfProtectionMiddleware(req: Request, res: Response, next: Next
     return next();
   }
 
+  // Les appels machine-à-machine de la tâche externe d'alertes (sans cookies de session) utilisent X-Cron-Secret / Bearer
+  if (
+    req.path === '/alerts/process' &&
+    !req.headers.cookie &&
+    (req.headers['x-cron-secret'] || req.headers.authorization)
+  ) {
+    return next();
+  }
+
   // Vérification stricte de l'origine lorsque l'en-tête Origin est présent
   const originHeader = req.headers.origin;
   if (originHeader && typeof originHeader === 'string') {

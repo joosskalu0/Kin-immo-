@@ -251,6 +251,47 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isFullscreenGallery, property]);
 
+  // Résolution Agent, Agence & Utilisateur pour le bloc Annonceur (connecté ou visiteur anonyme)
+  const advertiserResolution = property
+    ? resolvePropertyAdvertiser(property, { agents, agencies, allUsers })
+    : null;
+
+  // Nombre d'annonces publiées par cet annonceur (hooks impérativement avant tout return conditionnel)
+  const advertiserListingsCount = useMemo(() => {
+    if (!property) return 0;
+    const count = properties.filter(
+      (p) =>
+        p.published !== false &&
+        ((property.agentId && p.agentId === property.agentId) ||
+          (property.agencyId && p.agencyId === property.agencyId) ||
+          (property.userId && p.userId === property.userId))
+    ).length;
+    return Math.max(count, advertiserResolution?.agent?.listingsCount || 0, 1);
+  }, [
+    properties,
+    property,
+    advertiserResolution?.agent?.listingsCount,
+  ]);
+
+  // Annonces similaires (priorité commune, type, statut, écart de prix)
+  const similarProperties = useMemo(() => {
+    if (!property) return [];
+    return properties
+      .filter((p) => p.id !== property.id && p.published !== false && p.listingStatus !== 'ARCHIVED')
+      .map((p) => {
+        let score = 0;
+        if (p.commune && property.commune && p.commune.toLowerCase() === property.commune.toLowerCase()) score += 4;
+        if (p.type === property.type) score += 3;
+        if (p.status === property.status) score += 2;
+        const priceDiff = Math.abs((p.price || 0) - (property.price || 0));
+        if (property.price > 0 && priceDiff / property.price <= 0.35) score += 2;
+        return { prop: p, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4)
+      .map((item) => item.prop);
+  }, [properties, property]);
+
   if (!property) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -302,7 +343,6 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
   const periodSuffix = dualPrice.periodSuffixSpaced;
   const rentalBreakdown = computeRentalBreakdown(property, cdfExchangeRate);
 
-  // Résolution Agent, Agence & Utilisateur pour le bloc Annonceur (connecté ou visiteur anonyme)
   const {
     agent,
     agency,
@@ -314,7 +354,7 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
     email: advertiserEmail,
     isVerified: isAdvertiserVerified,
     tenureSourceDate,
-  } = resolvePropertyAdvertiser(property, { agents, agencies, allUsers });
+  } = advertiserResolution!;
 
   // Niveau de vérification
   const verificationLevel = (() => {
@@ -335,18 +375,6 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
 
   // Ancienneté réelle
   const advertiserTenure = formatTenureLabel(tenureSourceDate);
-
-  // Nombre d'annonces publiées par cet annonceur
-  const advertiserListingsCount = useMemo(() => {
-    const count = properties.filter(
-      (p) =>
-        p.published !== false &&
-        ((property.agentId && p.agentId === property.agentId) ||
-          (property.agencyId && p.agencyId === property.agencyId) ||
-          (property.userId && p.userId === property.userId))
-    ).length;
-    return Math.max(count, agent?.listingsCount || 0, 1);
-  }, [properties, property.agentId, property.agencyId, property.userId, agent?.listingsCount]);
 
   const availabilityInfo = getAvailabilityLabel(property);
 
@@ -511,24 +539,6 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
     setIsLeadSent(true);
     setTimeout(() => setIsLeadSent(false), 4000);
   };
-
-  // Annonces similaires (priorité commune, type, statut, écart de prix)
-  const similarProperties = useMemo(() => {
-    return properties
-      .filter((p) => p.id !== property.id && p.published !== false && p.listingStatus !== 'ARCHIVED')
-      .map((p) => {
-        let score = 0;
-        if (p.commune && property.commune && p.commune.toLowerCase() === property.commune.toLowerCase()) score += 4;
-        if (p.type === property.type) score += 3;
-        if (p.status === property.status) score += 2;
-        const priceDiff = Math.abs((p.price || 0) - (property.price || 0));
-        if (property.price > 0 && priceDiff / property.price <= 0.35) score += 2;
-        return { prop: p, score };
-      })
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 4)
-      .map((item) => item.prop);
-  }, [properties, property]);
 
   const publicCustomFields = customFields.filter(
     (f) => !f.isPrivate && property.customFields?.[f.key] !== undefined && property.customFields?.[f.key] !== ''

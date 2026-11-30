@@ -2120,6 +2120,75 @@ function formatPropertyPrimaryPriceWithPeriod(property, adminCdfRate = 2850, com
   return `${display.primaryFormatted}${suffix}`;
 }
 
+// src/utils/propertyAvailability.ts
+var LISTING_EXPIRATION_DAYS = 90;
+var LISTING_EXPIRATION_MS = LISTING_EXPIRATION_DAYS * 24 * 60 * 60 * 1e3;
+function parseDateMs(value) {
+  if (!value || typeof value !== "string") return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+function evaluateFavoriteAvailability(property, nowMs = Date.now()) {
+  if (!property) {
+    return {
+      isAvailable: false,
+      reason: "expired",
+      label: "Annonce expir\xE9e ou supprim\xE9e",
+      description: "Cette annonce n\u2019est plus active sur Kinimmo.",
+      tone: "slate"
+    };
+  }
+  const lifecycle = String(property.listingStatus || "").trim().toUpperCase();
+  const status = String(property.status || "").trim().toLowerCase();
+  const availability = String(property.availability_status || "").trim().toLowerCase();
+  const trustStatus = String(property.trust_status || "").trim().toLowerCase();
+  if (status === "sold" || lifecycle === "SOLD" || availability === "sold") {
+    return {
+      isAvailable: false,
+      reason: "sold",
+      label: "Bien vendu",
+      description: "Ce bien a \xE9t\xE9 d\xE9clar\xE9 vendu et n\u2019est plus disponible.",
+      tone: "rose"
+    };
+  }
+  if (lifecycle === "RENTED" || availability === "rented" || status === "rented") {
+    return {
+      isAvailable: false,
+      reason: "rented",
+      label: "Bien lou\xE9",
+      description: "Ce bien a d\xE9j\xE0 trouv\xE9 preneur et est actuellement lou\xE9.",
+      tone: "amber"
+    };
+  }
+  const isExplicitlyExpired = lifecycle === "ARCHIVED" || lifecycle === "EXPIRED" || lifecycle === "SUSPENDED" || lifecycle === "HIDDEN" || property.published === false || property.softHiddenByPlan === true || property.isSuspended === true || property.suspended === true || property.isAvailable === false || trustStatus === "expired" || trustStatus === "suspended" || availability === "withdrawn";
+  if (isExplicitlyExpired) {
+    return {
+      isAvailable: false,
+      reason: "expired",
+      label: "Annonce expir\xE9e",
+      description: "Cette annonce a expir\xE9 ou a \xE9t\xE9 retir\xE9e par son annonceur.",
+      tone: "slate"
+    };
+  }
+  const lastUpdateMs = parseDateMs(property.updatedAt) ?? parseDateMs(property.createdAt);
+  if (lastUpdateMs !== null && nowMs - lastUpdateMs > LISTING_EXPIRATION_MS) {
+    return {
+      isAvailable: false,
+      reason: "expired",
+      label: "Annonce expir\xE9e (+90 jours)",
+      description: "Cette annonce n\u2019a pas \xE9t\xE9 renouvel\xE9e depuis plus de 90 jours.",
+      tone: "slate"
+    };
+  }
+  return {
+    isAvailable: true,
+    reason: "available",
+    label: "Disponible",
+    description: "Cette annonce est active et disponible.",
+    tone: "emerald"
+  };
+}
+
 // src/utils/boostHelpers.ts
 var DEFAULT_FEATURED_SLOTS_LIMIT = 6;
 function parseFeaturedSlotsLimit(rawValue) {
@@ -2278,6 +2347,150 @@ function computeBoostMetrics(inv, prop, analyticsRow, computedStatus) {
     viewsDuring,
     contactsDuring
   };
+}
+
+// src/utils/savedSearchMatcher.ts
+function normalizeSavedSearchFilters(raw) {
+  const f = raw && typeof raw === "object" ? raw : {};
+  const maxPriceNum = Number(f.maxPrice);
+  const minPriceNum = Number(f.minPrice);
+  const minBedroomsNum = Number(f.minBedrooms);
+  const minAreaNum = Number(f.minArea);
+  const normalized = {};
+  if (typeof f.searchQuery === "string" && f.searchQuery.trim()) {
+    normalized.searchQuery = f.searchQuery.trim();
+  }
+  if (typeof f.city === "string" && f.city.trim()) {
+    normalized.city = f.city.trim();
+  }
+  if (typeof f.commune === "string" && f.commune.trim() && f.commune !== "all") {
+    normalized.commune = f.commune.trim();
+  }
+  if (typeof f.quartier === "string" && f.quartier.trim() && f.quartier !== "all") {
+    normalized.quartier = f.quartier.trim();
+  }
+  if (typeof f.avenue === "string" && f.avenue.trim()) {
+    normalized.avenue = f.avenue.trim();
+  }
+  if (typeof f.type === "string" && f.type.trim() && f.type !== "all") {
+    normalized.type = f.type;
+  }
+  if (typeof f.status === "string" && f.status.trim() && f.status !== "all") {
+    normalized.status = f.status;
+  }
+  if (Number.isFinite(minPriceNum) && minPriceNum > 0) {
+    normalized.minPrice = minPriceNum;
+  }
+  if (Number.isFinite(maxPriceNum) && maxPriceNum > 0 && maxPriceNum < 5e6) {
+    normalized.maxPrice = maxPriceNum;
+  }
+  if (Number.isFinite(minBedroomsNum) && minBedroomsNum > 0) {
+    normalized.minBedrooms = minBedroomsNum;
+  }
+  if (Number.isFinite(minAreaNum) && minAreaNum > 0) {
+    normalized.minArea = minAreaNum;
+  }
+  if (f.customFields && typeof f.customFields === "object") {
+    const cleanCustom = {};
+    for (const [k, v] of Object.entries(f.customFields)) {
+      if (v !== void 0 && v !== null && String(v).trim() !== "") {
+        cleanCustom[k] = v;
+      }
+    }
+    if (Object.keys(cleanCustom).length > 0) {
+      normalized.customFields = cleanCustom;
+    }
+  }
+  return normalized;
+}
+function normalizeAlertFrequency(freq) {
+  const clean = String(freq || "").trim().toLowerCase();
+  if (clean === "daily" || clean === "quotidienne") return "daily";
+  return "instant";
+}
+function doesPropertyMatchSavedSearch(property, rawFilters, nowMs = Date.now()) {
+  if (!property) return false;
+  const lifecycle = String(property.listingStatus || "").toUpperCase();
+  if (property.published === false || property.softHiddenByPlan === true || property.fraudStatus === "suspect" || property.isSuspended === true || property.suspended === true || lifecycle === "DRAFT" || lifecycle === "ARCHIVED" || lifecycle === "PENDING_REVIEW" || lifecycle === "SUSPENDED" || lifecycle === "HIDDEN" || !isPropertyPubliclyVisible(property)) {
+    return false;
+  }
+  const availability = evaluateFavoriteAvailability(property, nowMs);
+  if (!availability.isAvailable) {
+    return false;
+  }
+  const filters = normalizeSavedSearchFilters(rawFilters);
+  if (filters.status && filters.status !== "all") {
+    if (String(property.status || "").toLowerCase() !== String(filters.status).toLowerCase()) {
+      return false;
+    }
+  }
+  if (filters.type && filters.type !== "all") {
+    if (String(property.type || "").toLowerCase() !== String(filters.type).toLowerCase()) {
+      return false;
+    }
+  }
+  if (filters.commune && filters.commune !== "all") {
+    const target = filters.commune.toLowerCase();
+    if (!(property.commune || "").toLowerCase().includes(target) && !(property.address || "").toLowerCase().includes(target)) {
+      return false;
+    }
+  }
+  if (filters.quartier && filters.quartier !== "all") {
+    const target = filters.quartier.toLowerCase();
+    if (!(property.quartier || "").toLowerCase().includes(target) && !(property.address || "").toLowerCase().includes(target)) {
+      return false;
+    }
+  }
+  if (filters.avenue) {
+    const target = filters.avenue.toLowerCase();
+    if (!(property.avenue || "").toLowerCase().includes(target) && !(property.address || "").toLowerCase().includes(target)) {
+      return false;
+    }
+  }
+  if (filters.minPrice && Number(property.price || 0) < filters.minPrice) {
+    return false;
+  }
+  if (filters.maxPrice && Number(property.price || 0) > filters.maxPrice) {
+    return false;
+  }
+  if (filters.minBedrooms && Number(property.bedrooms || 0) < filters.minBedrooms) {
+    return false;
+  }
+  if (filters.minArea && Number(property.area || 0) < filters.minArea) {
+    return false;
+  }
+  if (filters.searchQuery) {
+    const tokens = filters.searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const amenitiesText = Array.isArray(property.amenities) ? property.amenities.join(" ").toLowerCase() : "";
+    const customFieldsText = property.customFields ? Object.values(property.customFields).filter((v) => typeof v === "string" || typeof v === "number").join(" ").toLowerCase() : "";
+    const corpus = [
+      property.title,
+      property.description || "",
+      property.type || "",
+      property.city || "",
+      property.address || "",
+      property.commune || "",
+      property.quartier || "",
+      property.avenue || "",
+      property.referencePoint || "",
+      amenitiesText,
+      customFieldsText
+    ].join(" ").toLowerCase();
+    if (!tokens.every((t) => corpus.includes(t))) {
+      return false;
+    }
+  }
+  if (filters.customFields && Object.keys(filters.customFields).length > 0) {
+    for (const [key, val] of Object.entries(filters.customFields)) {
+      if (val !== void 0 && val !== null && String(val).trim() !== "") {
+        const propVal = property.customFields?.[key];
+        if (!propVal || !String(propVal).toLowerCase().includes(String(val).toLowerCase())) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 // server/authSecurity.ts
@@ -2696,6 +2909,9 @@ function issueCsrfToken(req, res) {
 function csrfProtectionMiddleware(req, res, next) {
   const method = req.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+    return next();
+  }
+  if (req.path === "/alerts/process" && !req.headers.cookie && (req.headers["x-cron-secret"] || req.headers.authorization)) {
     return next();
   }
   const originHeader = req.headers.origin;
@@ -3421,6 +3637,9 @@ var LOCAL_AGENTS_FILE = path2.join(__dirname, "agents_store.json");
 var LOCAL_VIDEO_REPORTS_FILE = path2.join(__dirname, "video_reports_store.json");
 var LOCAL_BLOG_ARTICLES_FILE = path2.join(__dirname, "blog_articles_store.json");
 var LOCAL_LEGAL_DOCS_FILE = path2.join(__dirname, "legal_documents_store.json");
+var LOCAL_SAVED_SEARCHES_FILE = path2.join(__dirname, "saved_searches_store.json");
+var LOCAL_IN_APP_NOTIFS_FILE = path2.join(__dirname, "in_app_notifications_store.json");
+var LOCAL_ALERT_DELIVERIES_FILE = path2.join(__dirname, "alert_deliveries_store.json");
 var INITIAL_PLANS = [
   {
     id: "starter",
@@ -10592,8 +10811,25 @@ app.get("/api/favorites", (req, res) => {
   const user = getAuthUser(req);
   if (!user) return res.status(401).json({ success: false, error: "Authentification requise." });
   const propIds = inMemoryFavorites[user.id] || [];
-  const favorites = inMemoryProperties.filter((p) => propIds.includes(p.id));
+  const favorites = propIds.map((pid) => inMemoryProperties.find((p) => p.id === pid)).filter(Boolean).map((p) => sanitizePropertyForViewer(p, user));
   return res.json({ success: true, count: favorites.length, propertyIds: propIds, favorites });
+});
+app.post("/api/favorites/sync", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, error: "Authentification requise." });
+  const rawIds = Array.isArray(req.body?.propertyIds) ? req.body.propertyIds : [];
+  const validPropIds = new Set(inMemoryProperties.map((p) => p.id));
+  const merged = new Set(inMemoryFavorites[user.id] || []);
+  for (const rawId of rawIds.slice(0, 200)) {
+    const pid = String(rawId || "").trim();
+    if (pid && validPropIds.has(pid)) {
+      merged.add(pid);
+    }
+  }
+  inMemoryFavorites[user.id] = Array.from(merged);
+  saveLocalFavorites(inMemoryFavorites);
+  const favorites = inMemoryFavorites[user.id].map((pid) => inMemoryProperties.find((p) => p.id === pid)).filter(Boolean).map((p) => sanitizePropertyForViewer(p, user));
+  return res.json({ success: true, count: favorites.length, propertyIds: inMemoryFavorites[user.id], favorites });
 });
 app.post("/api/favorites/:propertyId", (req, res) => {
   const user = getAuthUser(req);
@@ -10618,6 +10854,390 @@ app.get("/api/favorites/check/:propertyId", (req, res) => {
   if (!user) return res.status(401).json({ success: false, error: "Authentification requise." });
   const isFavorite = (inMemoryFavorites[user.id] || []).includes(req.params.propertyId);
   return res.json({ success: true, isFavorite });
+});
+var inMemorySavedSearches = (() => {
+  try {
+    if (fs2.existsSync(LOCAL_SAVED_SEARCHES_FILE)) {
+      const parsed = JSON.parse(fs2.readFileSync(LOCAL_SAVED_SEARCHES_FILE, "utf-8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+  }
+  return [];
+})();
+function saveLocalSavedSearches(list) {
+  try {
+    fs2.writeFileSync(LOCAL_SAVED_SEARCHES_FILE, JSON.stringify(list, null, 2), "utf-8");
+  } catch {
+  }
+}
+var inMemoryInAppNotifs = (() => {
+  try {
+    if (fs2.existsSync(LOCAL_IN_APP_NOTIFS_FILE)) {
+      const parsed = JSON.parse(fs2.readFileSync(LOCAL_IN_APP_NOTIFS_FILE, "utf-8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+  }
+  return [];
+})();
+function saveLocalInAppNotifs(list) {
+  try {
+    fs2.writeFileSync(LOCAL_IN_APP_NOTIFS_FILE, JSON.stringify(list, null, 2), "utf-8");
+  } catch {
+  }
+}
+var inMemoryAlertDeliveries = (() => {
+  try {
+    if (fs2.existsSync(LOCAL_ALERT_DELIVERIES_FILE)) {
+      const parsed = JSON.parse(fs2.readFileSync(LOCAL_ALERT_DELIVERIES_FILE, "utf-8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+  }
+  return [];
+})();
+function saveLocalAlertDeliveries(list) {
+  try {
+    fs2.writeFileSync(LOCAL_ALERT_DELIVERIES_FILE, JSON.stringify(list, null, 2), "utf-8");
+  } catch {
+  }
+}
+function escapeAlertHtml(str) {
+  return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function verifyDevCronSecret(req) {
+  const configured = String(process.env.CRON_SECRET || "").trim();
+  if (!configured) {
+    return { ok: false, status: 503, message: "CRON_SECRET non configur\xE9 sur le serveur." };
+  }
+  const xCron = String(req.headers["x-cron-secret"] || "").trim();
+  const authHeader = String(req.headers.authorization || "").trim();
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const provided = xCron || bearer;
+  if (!provided) {
+    return { ok: false, status: 401, message: "Cl\xE9 secr\xE8te CRON manquante (X-Cron-Secret)." };
+  }
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(configured, "utf8");
+  if (a.length !== b.length || !crypto2.timingSafeEqual(a, b)) {
+    return { ok: false, status: 403, message: "Cl\xE9 secr\xE8te CRON invalide." };
+  }
+  return { ok: true };
+}
+async function runInMemorySavedSearchAlerts(opts) {
+  const nowMs = Date.now();
+  const dailyMinMs = 23 * 60 * 60 * 1e3;
+  const freqParam = String(opts.frequency || "all").toLowerCase();
+  const normalizedFreq = freqParam === "instant" || freqParam === "daily" ? freqParam : "all";
+  const forceDaily = Boolean(opts.forceDaily);
+  const dryRun = Boolean(opts.dryRun);
+  const origin = String(opts.siteOrigin || "https://kinimmo.com").replace(/\/+$/, "");
+  const dueSearches = inMemorySavedSearches.filter((s) => {
+    if (s.isActive === false) return false;
+    const f = normalizeAlertFrequency(s.notifyFrequency);
+    if (normalizedFreq === "instant" && f !== "instant") return false;
+    if (normalizedFreq === "daily" && f !== "daily") return false;
+    if (f === "daily" && !forceDaily && s.lastNotifiedAt) {
+      const lastMs = Date.parse(s.lastNotifiedAt);
+      if (Number.isFinite(lastMs) && nowMs - lastMs < dailyMinMs) return false;
+    }
+    return true;
+  });
+  let triggeredSearches = 0;
+  let matchedListingsCount = 0;
+  let inAppCreated = 0;
+  let emailsSent = 0;
+  const details = [];
+  for (const search of dueSearches) {
+    const matchedProps = inMemoryProperties.filter(
+      (prop) => doesPropertyMatchSavedSearch(prop, search.filters, nowMs)
+    );
+    const deliveredSet = new Set(
+      inMemoryAlertDeliveries.filter((d) => d.savedSearchId === search.id).map((d) => d.propertyId)
+    );
+    const searchCreatedMs = Date.parse(search.createdAt || "") || 0;
+    const newMatches = matchedProps.filter((prop) => {
+      if (deliveredSet.has(prop.id)) return false;
+      const propCreatedMs = Date.parse(prop.createdAt || prop.updatedAt || "") || nowMs;
+      return propCreatedMs >= searchCreatedMs - 5e3;
+    });
+    if (!dryRun) {
+      search.lastCheckedAt = new Date(nowMs).toISOString();
+      search.lastMatchedCount = matchedProps.length;
+    }
+    if (newMatches.length === 0) {
+      details.push({
+        searchId: search.id,
+        title: search.title,
+        frequency: search.notifyFrequency,
+        totalMatches: matchedProps.length,
+        newMatches: 0,
+        emailChannel: "none"
+      });
+      continue;
+    }
+    triggeredSearches += 1;
+    matchedListingsCount += newMatches.length;
+    let emailChannel = dryRun ? "dry_run" : "skipped";
+    if (!dryRun) {
+      const primaryProp = newMatches[0];
+      const notifTitle = newMatches.length === 1 ? `Nouveau bien : ${primaryProp.title}` : `${newMatches.length} nouveaux biens pour \xAB ${search.title} \xBB`;
+      const notifMessage = newMatches.length === 1 ? `${primaryProp.commune || primaryProp.city || "Kinshasa"} \xB7 ${Number(primaryProp.price || 0).toLocaleString("fr-FR")} ${primaryProp.currency || "USD"} \u2014 Alerte \xAB ${search.title} \xBB.` : `${newMatches.slice(0, 3).map((p) => p.title).join(", ")}${newMatches.length > 3 ? ` (+${newMatches.length - 3})` : ""}.`;
+      inMemoryInAppNotifs.unshift({
+        id: `inapp_${nowMs}_${crypto2.randomBytes(3).toString("hex")}`,
+        userId: search.userId,
+        savedSearchId: search.id,
+        propertyId: primaryProp.id,
+        type: "search_alert",
+        title: notifTitle,
+        message: notifMessage,
+        link: newMatches.length === 1 ? `/annonces/${encodeURIComponent(getPropertySlug(primaryProp))}` : "/alertes",
+        isRead: false,
+        metadata: {
+          savedSearchId: search.id,
+          searchTitle: search.title,
+          propertyIds: newMatches.map((p) => p.id),
+          frequency: search.notifyFrequency
+        },
+        createdAt: new Date(nowMs).toISOString()
+      });
+      inAppCreated += 1;
+      const ownerUser = inMemoryUsers.find((u) => u.id === search.userId);
+      if (ownerUser?.email) {
+        const subject = newMatches.length === 1 ? `[Kinimmo Alerte] Nouveau bien : ${primaryProp.title}` : `[Kinimmo Alerte] ${newMatches.length} nouveaux biens pour \xAB ${search.title} \xBB`;
+        const text = [
+          `Bonjour ${ownerUser.name || "Client Kinimmo"},`,
+          "",
+          `${newMatches.length} nouvelle(s) annonce(s) correspond(ent) \xE0 votre recherche \xAB ${search.title} \xBB :`,
+          ...newMatches.slice(0, 8).map(
+            (p) => `- ${p.title} (${p.commune || "Kinshasa"}) : ${Number(p.price || 0).toLocaleString("fr-FR")} ${p.currency || "USD"}`
+          ),
+          "",
+          `Voir vos alertes : ${origin}/alertes`
+        ].join("\n");
+        const html = `
+          <div style="font-family: -apple-system, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;">
+            <div style="background: #1D4ED8; color: #fff; padding: 18px 22px;">
+              <strong>Kinimmo \xB7 Alerte Immobili\xE8re</strong>
+              <div style="font-size: 13px; opacity: 0.9;">${escapeAlertHtml(search.title)}</div>
+            </div>
+            <div style="padding: 20px;">
+              <p>Bonjour <strong>${escapeAlertHtml(ownerUser.name || "Client")}</strong>,</p>
+              <ul style="padding-left: 18px;">
+                ${newMatches.slice(0, 8).map((p) => `<li style="margin-bottom: 8px;"><strong>${escapeAlertHtml(p.title)}</strong> (${escapeAlertHtml(p.commune || "Kinshasa")}) \u2014 ${Number(p.price || 0).toLocaleString("fr-FR")} ${escapeAlertHtml(p.currency || "USD")}</li>`).join("")}
+              </ul>
+              <a href="${origin}/alertes" style="display:inline-block;background:#FACC15;color:#0f172a;font-weight:700;padding:10px 16px;border-radius:10px;text-decoration:none;">Voir mes alertes</a>
+            </div>
+          </div>
+        `;
+        const mailRes = await dispatchAuthEmail({
+          to: ownerUser.email,
+          subject,
+          text,
+          html,
+          actionUrl: `${origin}/alertes`
+        });
+        emailChannel = mailRes.channel;
+        if (mailRes.delivered) emailsSent += 1;
+      }
+      for (const prop of newMatches) {
+        inMemoryAlertDeliveries.push({
+          id: `deliv_${nowMs}_${crypto2.randomBytes(3).toString("hex")}`,
+          savedSearchId: search.id,
+          propertyId: prop.id,
+          userId: search.userId,
+          channel: emailChannel === "smtp" || emailChannel === "resend" ? "both" : "in_app",
+          sentAt: new Date(nowMs).toISOString()
+        });
+      }
+      search.lastNotifiedAt = new Date(nowMs).toISOString();
+    }
+    details.push({
+      searchId: search.id,
+      title: search.title,
+      frequency: search.notifyFrequency,
+      totalMatches: matchedProps.length,
+      newMatches: newMatches.length,
+      emailChannel
+    });
+  }
+  if (!dryRun) {
+    saveLocalSavedSearches(inMemorySavedSearches);
+    saveLocalInAppNotifs(inMemoryInAppNotifs);
+    saveLocalAlertDeliveries(inMemoryAlertDeliveries);
+  }
+  return {
+    success: true,
+    frequency: normalizedFreq,
+    dryRun,
+    checkedSearches: dueSearches.length,
+    triggeredSearches,
+    matchedListingsCount,
+    inAppCreated,
+    emailsSent,
+    details
+  };
+}
+app.get("/api/saved-searches", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  const list = inMemorySavedSearches.filter((s) => s.userId === user.id).sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""));
+  return res.json({ success: true, savedSearches: list });
+});
+app.post("/api/saved-searches", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  const cleanTitle = String(req.body?.title || "").trim().slice(0, 160);
+  if (!cleanTitle) {
+    return res.status(400).json({ success: false, message: "Veuillez donner un nom \xE0 cette recherche." });
+  }
+  const cleanFilters = normalizeSavedSearchFilters(req.body?.filters);
+  const cleanFreq = normalizeAlertFrequency(req.body?.notifyFrequency || req.body?.frequency);
+  const item = {
+    id: `ss_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
+    userId: user.id,
+    title: cleanTitle,
+    filters: cleanFilters,
+    notifyFrequency: cleanFreq,
+    isActive: req.body?.isActive === void 0 ? true : Boolean(req.body.isActive),
+    lastCheckedAt: null,
+    lastNotifiedAt: null,
+    lastMatchedCount: 0,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  inMemorySavedSearches.unshift(item);
+  saveLocalSavedSearches(inMemorySavedSearches);
+  return res.status(201).json({ success: true, savedSearch: item });
+});
+app.patch("/api/saved-searches/:id", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  const idx = inMemorySavedSearches.findIndex((s) => s.id === req.params.id && s.userId === user.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, message: "Recherche enregistr\xE9e introuvable." });
+  }
+  const current = inMemorySavedSearches[idx];
+  const nextTitle = req.body?.title !== void 0 ? String(req.body.title || "").trim().slice(0, 160) : current.title;
+  if (!nextTitle) {
+    return res.status(400).json({ success: false, message: "Le nom ne peut pas \xEAtre vide." });
+  }
+  const updated = {
+    ...current,
+    title: nextTitle,
+    filters: req.body?.filters !== void 0 ? normalizeSavedSearchFilters(req.body.filters) : current.filters,
+    notifyFrequency: req.body?.notifyFrequency !== void 0 || req.body?.frequency !== void 0 ? normalizeAlertFrequency(req.body.notifyFrequency || req.body.frequency) : current.notifyFrequency,
+    isActive: req.body?.isActive !== void 0 ? Boolean(req.body.isActive) : current.isActive !== false,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  inMemorySavedSearches[idx] = updated;
+  saveLocalSavedSearches(inMemorySavedSearches);
+  return res.json({ success: true, savedSearch: updated });
+});
+app.delete("/api/saved-searches/:id", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  const before = inMemorySavedSearches.length;
+  inMemorySavedSearches = inMemorySavedSearches.filter((s) => !(s.id === req.params.id && s.userId === user.id));
+  if (inMemorySavedSearches.length === before) {
+    return res.status(404).json({ success: false, message: "Recherche enregistr\xE9e introuvable." });
+  }
+  saveLocalSavedSearches(inMemorySavedSearches);
+  return res.json({ success: true });
+});
+app.get("/api/alerts/notifications", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  const list = inMemoryInAppNotifs.filter((n) => n.userId === user.id).sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "")).slice(0, 100);
+  const unreadCount = list.filter((n) => !n.isRead).length;
+  return res.json({ success: true, unreadCount, notifications: list });
+});
+app.patch("/api/alerts/notifications/:id/read", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  inMemoryInAppNotifs = inMemoryInAppNotifs.map(
+    (n) => n.id === req.params.id && n.userId === user.id ? { ...n, isRead: true } : n
+  );
+  saveLocalInAppNotifs(inMemoryInAppNotifs);
+  return res.json({ success: true });
+});
+app.post("/api/alerts/notifications/read-all", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  inMemoryInAppNotifs = inMemoryInAppNotifs.map((n) => n.userId === user.id ? { ...n, isRead: true } : n);
+  saveLocalInAppNotifs(inMemoryInAppNotifs);
+  return res.json({ success: true });
+});
+app.delete("/api/alerts/notifications/:id", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: "Authentification requise." });
+  inMemoryInAppNotifs = inMemoryInAppNotifs.filter((n) => !(n.id === req.params.id && n.userId === user.id));
+  saveLocalInAppNotifs(inMemoryInAppNotifs);
+  return res.json({ success: true });
+});
+var handleDevAlertsCron = async (req, res) => {
+  const check = verifyDevCronSecret(req);
+  if (!check.ok) {
+    return res.status(check.status || 401).json({ success: false, message: check.message });
+  }
+  const frequency = String(req.body?.frequency || req.query?.frequency || "all");
+  const forceDaily = Boolean(req.body?.forceDaily || req.query?.forceDaily === "true");
+  const dryRun = Boolean(req.body?.dryRun || req.query?.dryRun === "true");
+  const result = await runInMemorySavedSearchAlerts({
+    frequency,
+    forceDaily,
+    dryRun,
+    siteOrigin: resolveSiteOrigin(req)
+  });
+  return res.json(result);
+};
+app.post("/api/alerts/process", handleDevAlertsCron);
+app.get("/api/alerts/process", handleDevAlertsCron);
+app.get("/api/alerts/admin-stats", (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== "admin") {
+    return res.status(403).json({ success: false, message: "Acc\xE8s r\xE9serv\xE9 aux administrateurs." });
+  }
+  const active = inMemorySavedSearches.filter((s) => s.isActive !== false);
+  const lastRunAt = inMemorySavedSearches.reduce((acc, s) => {
+    if (!s.lastCheckedAt) return acc;
+    if (!acc || Date.parse(s.lastCheckedAt) > Date.parse(acc)) return s.lastCheckedAt;
+    return acc;
+  }, null);
+  const lastDeliveryAt = inMemoryAlertDeliveries.reduce((acc, d) => {
+    if (!d.sentAt) return acc;
+    if (!acc || Date.parse(d.sentAt) > Date.parse(acc)) return d.sentAt;
+    return acc;
+  }, null);
+  return res.json({
+    success: true,
+    stats: {
+      totalSearches: inMemorySavedSearches.length,
+      activeSearches: active.length,
+      instantSearches: active.filter((s) => normalizeAlertFrequency(s.notifyFrequency) === "instant").length,
+      dailySearches: active.filter((s) => normalizeAlertFrequency(s.notifyFrequency) === "daily").length,
+      totalDeliveries: inMemoryAlertDeliveries.length,
+      lastRunAt,
+      lastDeliveryAt,
+      cronSecretConfigured: Boolean(String(process.env.CRON_SECRET || "").trim()),
+      emailConfigured: Boolean(
+        process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS || process.env.RESEND_API_KEY
+      )
+    }
+  });
+});
+app.post("/api/alerts/admin-run", async (req, res) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== "admin") {
+    return res.status(403).json({ success: false, message: "Acc\xE8s r\xE9serv\xE9 aux administrateurs." });
+  }
+  const result = await runInMemorySavedSearchAlerts({
+    frequency: String(req.body?.frequency || "all"),
+    forceDaily: req.body?.forceDaily !== void 0 ? Boolean(req.body.forceDaily) : true,
+    dryRun: Boolean(req.body?.dryRun),
+    siteOrigin: resolveSiteOrigin(req)
+  });
+  return res.json(result);
 });
 var inMemoryMessages = (() => {
   try {

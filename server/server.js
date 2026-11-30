@@ -33,6 +33,7 @@ const propertyVisitsRoutes = require('./routes/propertyVisits');
 const agencyRoutes = require('./routes/agency');
 const cloudinaryRoutes = require('./routes/cloudinary');
 const mediaRoutes = require('./routes/media');
+const { savedSearchesRouter, alertsRouter } = require('./routes/alerts');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -137,6 +138,8 @@ app.use('/api/videos', videosRoutes);
 app.use('/api/trust', trustRoutes);
 app.use('/api/cloudinary', cloudinaryRoutes);
 app.use('/api/media', mediaRoutes);
+app.use('/api/saved-searches', savedSearchesRouter);
+app.use('/api/alerts', alertsRouter);
 
 // Dossier pour les fichiers téléversés (vidéos, documents, photos)
 const uploadsPaths = [

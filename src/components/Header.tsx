@@ -37,7 +37,7 @@ export const Header: React.FC<HeaderProps> = ({
     user,
     wishlist,
     inAppBillingNotifications,
-    savedSearches,
+    inAppAlertNotifications,
     leads,
     filters,
     setFilters,
@@ -51,7 +51,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const unreadAlertsCount =
     inAppBillingNotifications.filter((n) => !n.isRead).length +
-    (savedSearches?.length > 0 ? 0 : 0);
+    inAppAlertNotifications.filter((n) => !n.isRead).length;
 
   const isProUser = user && (user.role === 'agent' || user.role === 'agency');
   const showProBottomBar = Boolean(isProUser && isProMode);
@@ -202,7 +202,7 @@ export const Header: React.FC<HeaderProps> = ({
             <PWAInstallButton />
             <button
               type="button"
-              onClick={() => onNavigatePath('/favoris')}
+              onClick={() => onNavigatePath('/compte/favoris')}
               className={`relative h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 currentTab === 'wishlist'
                   ? 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
@@ -354,7 +354,7 @@ export const Header: React.FC<HeaderProps> = ({
               id: 'wishlist',
               label: 'Favoris',
               icon: Heart,
-              path: '/favoris',
+              path: '/compte/favoris',
               badge: wishlist.length,
             },
             {

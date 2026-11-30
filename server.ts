@@ -27,6 +27,11 @@ import {
   MAX_RENTAL_MONTHS,
 } from './src/utils/propertyPricing';
 import {
+  doesPropertyMatchSavedSearch,
+  normalizeAlertFrequency,
+  normalizeSavedSearchFilters,
+} from './src/utils/savedSearchMatcher';
+import {
   DEFAULT_FEATURED_SLOTS_LIMIT,
   computeBoostMetrics,
   evaluateBoostRequestStatus,
@@ -183,6 +188,9 @@ const LOCAL_AGENTS_FILE = path.join(__dirname, 'agents_store.json');
 const LOCAL_VIDEO_REPORTS_FILE = path.join(__dirname, 'video_reports_store.json');
 const LOCAL_BLOG_ARTICLES_FILE = path.join(__dirname, 'blog_articles_store.json');
 const LOCAL_LEGAL_DOCS_FILE = path.join(__dirname, 'legal_documents_store.json');
+const LOCAL_SAVED_SEARCHES_FILE = path.join(__dirname, 'saved_searches_store.json');
+const LOCAL_IN_APP_NOTIFS_FILE = path.join(__dirname, 'in_app_notifications_store.json');
+const LOCAL_ALERT_DELIVERIES_FILE = path.join(__dirname, 'alert_deliveries_store.json');
 
 const INITIAL_PLANS = [
   {
@@ -8443,8 +8451,32 @@ app.get('/api/favorites', (req: Request, res: Response) => {
   const user = getAuthUser(req);
   if (!user) return res.status(401).json({ success: false, error: 'Authentification requise.' });
   const propIds = inMemoryFavorites[user.id] || [];
-  const favorites = inMemoryProperties.filter((p) => propIds.includes(p.id));
+  const favorites = propIds
+    .map((pid) => inMemoryProperties.find((p) => p.id === pid))
+    .filter(Boolean)
+    .map((p) => sanitizePropertyForViewer(p, user));
   return res.json({ success: true, count: favorites.length, propertyIds: propIds, favorites });
+});
+
+app.post('/api/favorites/sync', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, error: 'Authentification requise.' });
+  const rawIds = Array.isArray(req.body?.propertyIds) ? req.body.propertyIds : [];
+  const validPropIds = new Set(inMemoryProperties.map((p) => p.id));
+  const merged = new Set(inMemoryFavorites[user.id] || []);
+  for (const rawId of rawIds.slice(0, 200)) {
+    const pid = String(rawId || '').trim();
+    if (pid && validPropIds.has(pid)) {
+      merged.add(pid);
+    }
+  }
+  inMemoryFavorites[user.id] = Array.from(merged);
+  saveLocalFavorites(inMemoryFavorites);
+  const favorites = inMemoryFavorites[user.id]
+    .map((pid) => inMemoryProperties.find((p) => p.id === pid))
+    .filter(Boolean)
+    .map((p) => sanitizePropertyForViewer(p, user));
+  return res.json({ success: true, count: favorites.length, propertyIds: inMemoryFavorites[user.id], favorites });
 });
 
 app.post('/api/favorites/:propertyId', (req: Request, res: Response) => {
@@ -8472,6 +8504,438 @@ app.get('/api/favorites/check/:propertyId', (req: Request, res: Response) => {
   if (!user) return res.status(401).json({ success: false, error: 'Authentification requise.' });
   const isFavorite = (inMemoryFavorites[user.id] || []).includes(req.params.propertyId);
   return res.json({ success: true, isFavorite });
+});
+
+// 12.4b Recherches enregistrées & Moteur d'alertes (in-app + email + tâche externe)
+let inMemorySavedSearches: any[] = (() => {
+  try {
+    if (fs.existsSync(LOCAL_SAVED_SEARCHES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_SAVED_SEARCHES_FILE, 'utf-8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+})();
+function saveLocalSavedSearches(list: any[]) {
+  try { fs.writeFileSync(LOCAL_SAVED_SEARCHES_FILE, JSON.stringify(list, null, 2), 'utf-8'); } catch {}
+}
+
+let inMemoryInAppNotifs: any[] = (() => {
+  try {
+    if (fs.existsSync(LOCAL_IN_APP_NOTIFS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_IN_APP_NOTIFS_FILE, 'utf-8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+})();
+function saveLocalInAppNotifs(list: any[]) {
+  try { fs.writeFileSync(LOCAL_IN_APP_NOTIFS_FILE, JSON.stringify(list, null, 2), 'utf-8'); } catch {}
+}
+
+let inMemoryAlertDeliveries: Array<{ id: string; savedSearchId: string; propertyId: string; userId: string; channel: string; sentAt: string }> = (() => {
+  try {
+    if (fs.existsSync(LOCAL_ALERT_DELIVERIES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_ALERT_DELIVERIES_FILE, 'utf-8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+})();
+function saveLocalAlertDeliveries(list: any[]) {
+  try { fs.writeFileSync(LOCAL_ALERT_DELIVERIES_FILE, JSON.stringify(list, null, 2), 'utf-8'); } catch {}
+}
+
+function escapeAlertHtml(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function verifyDevCronSecret(req: Request): { ok: boolean; status?: number; message?: string } {
+  const configured = String(process.env.CRON_SECRET || '').trim();
+  if (!configured) {
+    return { ok: false, status: 503, message: 'CRON_SECRET non configuré sur le serveur.' };
+  }
+  const xCron = String(req.headers['x-cron-secret'] || '').trim();
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const provided = xCron || bearer;
+  if (!provided) {
+    return { ok: false, status: 401, message: 'Clé secrète CRON manquante (X-Cron-Secret).' };
+  }
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(configured, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, status: 403, message: 'Clé secrète CRON invalide.' };
+  }
+  return { ok: true };
+}
+
+async function runInMemorySavedSearchAlerts(opts: {
+  frequency?: string;
+  forceDaily?: boolean;
+  dryRun?: boolean;
+  siteOrigin?: string;
+}) {
+  const nowMs = Date.now();
+  const dailyMinMs = 23 * 60 * 60 * 1000;
+  const freqParam = String(opts.frequency || 'all').toLowerCase();
+  const normalizedFreq = freqParam === 'instant' || freqParam === 'daily' ? freqParam : 'all';
+  const forceDaily = Boolean(opts.forceDaily);
+  const dryRun = Boolean(opts.dryRun);
+  const origin = String(opts.siteOrigin || 'https://kinimmo.com').replace(/\/+$/, '');
+
+  const dueSearches = inMemorySavedSearches.filter((s) => {
+    if (s.isActive === false) return false;
+    const f = normalizeAlertFrequency(s.notifyFrequency);
+    if (normalizedFreq === 'instant' && f !== 'instant') return false;
+    if (normalizedFreq === 'daily' && f !== 'daily') return false;
+    if (f === 'daily' && !forceDaily && s.lastNotifiedAt) {
+      const lastMs = Date.parse(s.lastNotifiedAt);
+      if (Number.isFinite(lastMs) && nowMs - lastMs < dailyMinMs) return false;
+    }
+    return true;
+  });
+
+  let triggeredSearches = 0;
+  let matchedListingsCount = 0;
+  let inAppCreated = 0;
+  let emailsSent = 0;
+  const details: any[] = [];
+
+  for (const search of dueSearches) {
+    const matchedProps = inMemoryProperties.filter((prop) =>
+      doesPropertyMatchSavedSearch(prop, search.filters, nowMs)
+    );
+    const deliveredSet = new Set(
+      inMemoryAlertDeliveries.filter((d) => d.savedSearchId === search.id).map((d) => d.propertyId)
+    );
+    const searchCreatedMs = Date.parse(search.createdAt || '') || 0;
+    const newMatches = matchedProps.filter((prop) => {
+      if (deliveredSet.has(prop.id)) return false;
+      const propCreatedMs = Date.parse(prop.createdAt || prop.updatedAt || '') || nowMs;
+      return propCreatedMs >= searchCreatedMs - 5000;
+    });
+
+    if (!dryRun) {
+      search.lastCheckedAt = new Date(nowMs).toISOString();
+      search.lastMatchedCount = matchedProps.length;
+    }
+
+    if (newMatches.length === 0) {
+      details.push({
+        searchId: search.id,
+        title: search.title,
+        frequency: search.notifyFrequency,
+        totalMatches: matchedProps.length,
+        newMatches: 0,
+        emailChannel: 'none',
+      });
+      continue;
+    }
+
+    triggeredSearches += 1;
+    matchedListingsCount += newMatches.length;
+
+    let emailChannel = dryRun ? 'dry_run' : 'skipped';
+    if (!dryRun) {
+      const primaryProp = newMatches[0];
+      const notifTitle =
+        newMatches.length === 1
+          ? `Nouveau bien : ${primaryProp.title}`
+          : `${newMatches.length} nouveaux biens pour « ${search.title} »`;
+      const notifMessage =
+        newMatches.length === 1
+          ? `${primaryProp.commune || primaryProp.city || 'Kinshasa'} · ${Number(primaryProp.price || 0).toLocaleString('fr-FR')} ${primaryProp.currency || 'USD'} — Alerte « ${search.title} ».`
+          : `${newMatches.slice(0, 3).map((p) => p.title).join(', ')}${newMatches.length > 3 ? ` (+${newMatches.length - 3})` : ''}.`;
+
+      inMemoryInAppNotifs.unshift({
+        id: `inapp_${nowMs}_${crypto.randomBytes(3).toString('hex')}`,
+        userId: search.userId,
+        savedSearchId: search.id,
+        propertyId: primaryProp.id,
+        type: 'search_alert',
+        title: notifTitle,
+        message: notifMessage,
+        link: newMatches.length === 1 ? `/annonces/${encodeURIComponent(getPropertySlug(primaryProp))}` : '/alertes',
+        isRead: false,
+        metadata: {
+          savedSearchId: search.id,
+          searchTitle: search.title,
+          propertyIds: newMatches.map((p) => p.id),
+          frequency: search.notifyFrequency,
+        },
+        createdAt: new Date(nowMs).toISOString(),
+      });
+      inAppCreated += 1;
+
+      const ownerUser = inMemoryUsers.find((u) => u.id === search.userId);
+      if (ownerUser?.email) {
+        const subject =
+          newMatches.length === 1
+            ? `[Kinimmo Alerte] Nouveau bien : ${primaryProp.title}`
+            : `[Kinimmo Alerte] ${newMatches.length} nouveaux biens pour « ${search.title} »`;
+        const text = [
+          `Bonjour ${ownerUser.name || 'Client Kinimmo'},`,
+          '',
+          `${newMatches.length} nouvelle(s) annonce(s) correspond(ent) à votre recherche « ${search.title} » :`,
+          ...newMatches.slice(0, 8).map(
+            (p) => `- ${p.title} (${p.commune || 'Kinshasa'}) : ${Number(p.price || 0).toLocaleString('fr-FR')} ${p.currency || 'USD'}`
+          ),
+          '',
+          `Voir vos alertes : ${origin}/alertes`,
+        ].join('\n');
+        const html = `
+          <div style="font-family: -apple-system, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;">
+            <div style="background: #1D4ED8; color: #fff; padding: 18px 22px;">
+              <strong>Kinimmo · Alerte Immobilière</strong>
+              <div style="font-size: 13px; opacity: 0.9;">${escapeAlertHtml(search.title)}</div>
+            </div>
+            <div style="padding: 20px;">
+              <p>Bonjour <strong>${escapeAlertHtml(ownerUser.name || 'Client')}</strong>,</p>
+              <ul style="padding-left: 18px;">
+                ${newMatches.slice(0, 8).map((p) => `<li style="margin-bottom: 8px;"><strong>${escapeAlertHtml(p.title)}</strong> (${escapeAlertHtml(p.commune || 'Kinshasa')}) — ${Number(p.price || 0).toLocaleString('fr-FR')} ${escapeAlertHtml(p.currency || 'USD')}</li>`).join('')}
+              </ul>
+              <a href="${origin}/alertes" style="display:inline-block;background:#FACC15;color:#0f172a;font-weight:700;padding:10px 16px;border-radius:10px;text-decoration:none;">Voir mes alertes</a>
+            </div>
+          </div>
+        `;
+        const mailRes = await dispatchAuthEmail({
+          to: ownerUser.email,
+          subject,
+          text,
+          html,
+          actionUrl: `${origin}/alertes`,
+        });
+        emailChannel = mailRes.channel;
+        if (mailRes.delivered) emailsSent += 1;
+      }
+
+      for (const prop of newMatches) {
+        inMemoryAlertDeliveries.push({
+          id: `deliv_${nowMs}_${crypto.randomBytes(3).toString('hex')}`,
+          savedSearchId: search.id,
+          propertyId: prop.id,
+          userId: search.userId,
+          channel: emailChannel === 'smtp' || emailChannel === 'resend' ? 'both' : 'in_app',
+          sentAt: new Date(nowMs).toISOString(),
+        });
+      }
+      search.lastNotifiedAt = new Date(nowMs).toISOString();
+    }
+
+    details.push({
+      searchId: search.id,
+      title: search.title,
+      frequency: search.notifyFrequency,
+      totalMatches: matchedProps.length,
+      newMatches: newMatches.length,
+      emailChannel,
+    });
+  }
+
+  if (!dryRun) {
+    saveLocalSavedSearches(inMemorySavedSearches);
+    saveLocalInAppNotifs(inMemoryInAppNotifs);
+    saveLocalAlertDeliveries(inMemoryAlertDeliveries);
+  }
+
+  return {
+    success: true,
+    frequency: normalizedFreq,
+    dryRun,
+    checkedSearches: dueSearches.length,
+    triggeredSearches,
+    matchedListingsCount,
+    inAppCreated,
+    emailsSent,
+    details,
+  };
+}
+
+app.get('/api/saved-searches', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  const list = inMemorySavedSearches
+    .filter((s) => s.userId === user.id)
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+  return res.json({ success: true, savedSearches: list });
+});
+
+app.post('/api/saved-searches', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  const cleanTitle = String(req.body?.title || '').trim().slice(0, 160);
+  if (!cleanTitle) {
+    return res.status(400).json({ success: false, message: 'Veuillez donner un nom à cette recherche.' });
+  }
+  const cleanFilters = normalizeSavedSearchFilters(req.body?.filters);
+  const cleanFreq = normalizeAlertFrequency(req.body?.notifyFrequency || req.body?.frequency);
+  const item = {
+    id: `ss_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    userId: user.id,
+    title: cleanTitle,
+    filters: cleanFilters,
+    notifyFrequency: cleanFreq,
+    isActive: req.body?.isActive === undefined ? true : Boolean(req.body.isActive),
+    lastCheckedAt: null,
+    lastNotifiedAt: null,
+    lastMatchedCount: 0,
+    createdAt: new Date().toISOString(),
+  };
+  inMemorySavedSearches.unshift(item);
+  saveLocalSavedSearches(inMemorySavedSearches);
+  return res.status(201).json({ success: true, savedSearch: item });
+});
+
+app.patch('/api/saved-searches/:id', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  const idx = inMemorySavedSearches.findIndex((s) => s.id === req.params.id && s.userId === user.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, message: 'Recherche enregistrée introuvable.' });
+  }
+  const current = inMemorySavedSearches[idx];
+  const nextTitle = req.body?.title !== undefined ? String(req.body.title || '').trim().slice(0, 160) : current.title;
+  if (!nextTitle) {
+    return res.status(400).json({ success: false, message: 'Le nom ne peut pas être vide.' });
+  }
+  const updated = {
+    ...current,
+    title: nextTitle,
+    filters: req.body?.filters !== undefined ? normalizeSavedSearchFilters(req.body.filters) : current.filters,
+    notifyFrequency:
+      req.body?.notifyFrequency !== undefined || req.body?.frequency !== undefined
+        ? normalizeAlertFrequency(req.body.notifyFrequency || req.body.frequency)
+        : current.notifyFrequency,
+    isActive: req.body?.isActive !== undefined ? Boolean(req.body.isActive) : current.isActive !== false,
+    updatedAt: new Date().toISOString(),
+  };
+  inMemorySavedSearches[idx] = updated;
+  saveLocalSavedSearches(inMemorySavedSearches);
+  return res.json({ success: true, savedSearch: updated });
+});
+
+app.delete('/api/saved-searches/:id', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  const before = inMemorySavedSearches.length;
+  inMemorySavedSearches = inMemorySavedSearches.filter((s) => !(s.id === req.params.id && s.userId === user.id));
+  if (inMemorySavedSearches.length === before) {
+    return res.status(404).json({ success: false, message: 'Recherche enregistrée introuvable.' });
+  }
+  saveLocalSavedSearches(inMemorySavedSearches);
+  return res.json({ success: true });
+});
+
+app.get('/api/alerts/notifications', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  const list = inMemoryInAppNotifs
+    .filter((n) => n.userId === user.id)
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
+    .slice(0, 100);
+  const unreadCount = list.filter((n) => !n.isRead).length;
+  return res.json({ success: true, unreadCount, notifications: list });
+});
+
+app.patch('/api/alerts/notifications/:id/read', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  inMemoryInAppNotifs = inMemoryInAppNotifs.map((n) =>
+    n.id === req.params.id && n.userId === user.id ? { ...n, isRead: true } : n
+  );
+  saveLocalInAppNotifs(inMemoryInAppNotifs);
+  return res.json({ success: true });
+});
+
+app.post('/api/alerts/notifications/read-all', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  inMemoryInAppNotifs = inMemoryInAppNotifs.map((n) => (n.userId === user.id ? { ...n, isRead: true } : n));
+  saveLocalInAppNotifs(inMemoryInAppNotifs);
+  return res.json({ success: true });
+});
+
+app.delete('/api/alerts/notifications/:id', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, message: 'Authentification requise.' });
+  inMemoryInAppNotifs = inMemoryInAppNotifs.filter((n) => !(n.id === req.params.id && n.userId === user.id));
+  saveLocalInAppNotifs(inMemoryInAppNotifs);
+  return res.json({ success: true });
+});
+
+const handleDevAlertsCron = async (req: Request, res: Response) => {
+  const check = verifyDevCronSecret(req);
+  if (!check.ok) {
+    return res.status(check.status || 401).json({ success: false, message: check.message });
+  }
+  const frequency = String(req.body?.frequency || req.query?.frequency || 'all');
+  const forceDaily = Boolean(req.body?.forceDaily || req.query?.forceDaily === 'true');
+  const dryRun = Boolean(req.body?.dryRun || req.query?.dryRun === 'true');
+  const result = await runInMemorySavedSearchAlerts({
+    frequency,
+    forceDaily,
+    dryRun,
+    siteOrigin: resolveSiteOrigin(req),
+  });
+  return res.json(result);
+};
+
+app.post('/api/alerts/process', handleDevAlertsCron);
+app.get('/api/alerts/process', handleDevAlertsCron);
+
+app.get('/api/alerts/admin-stats', (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ success: false, message: 'Accès réservé aux administrateurs.' });
+  }
+  const active = inMemorySavedSearches.filter((s) => s.isActive !== false);
+  const lastRunAt = inMemorySavedSearches.reduce<string | null>((acc, s) => {
+    if (!s.lastCheckedAt) return acc;
+    if (!acc || Date.parse(s.lastCheckedAt) > Date.parse(acc)) return s.lastCheckedAt;
+    return acc;
+  }, null);
+  const lastDeliveryAt = inMemoryAlertDeliveries.reduce<string | null>((acc, d) => {
+    if (!d.sentAt) return acc;
+    if (!acc || Date.parse(d.sentAt) > Date.parse(acc)) return d.sentAt;
+    return acc;
+  }, null);
+  return res.json({
+    success: true,
+    stats: {
+      totalSearches: inMemorySavedSearches.length,
+      activeSearches: active.length,
+      instantSearches: active.filter((s) => normalizeAlertFrequency(s.notifyFrequency) === 'instant').length,
+      dailySearches: active.filter((s) => normalizeAlertFrequency(s.notifyFrequency) === 'daily').length,
+      totalDeliveries: inMemoryAlertDeliveries.length,
+      lastRunAt,
+      lastDeliveryAt,
+      cronSecretConfigured: Boolean(String(process.env.CRON_SECRET || '').trim()),
+      emailConfigured: Boolean(
+        (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) ||
+          process.env.RESEND_API_KEY
+      ),
+    },
+  });
+});
+
+app.post('/api/alerts/admin-run', async (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ success: false, message: 'Accès réservé aux administrateurs.' });
+  }
+  const result = await runInMemorySavedSearchAlerts({
+    frequency: String(req.body?.frequency || 'all'),
+    forceDaily: req.body?.forceDaily !== undefined ? Boolean(req.body.forceDaily) : true,
+    dryRun: Boolean(req.body?.dryRun),
+    siteOrigin: resolveSiteOrigin(req),
+  });
+  return res.json(result);
 });
 
 // 12.5 Messages & Leads CRM

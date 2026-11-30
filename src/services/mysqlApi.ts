@@ -570,6 +570,13 @@ export const mysqlApi = {
     return apiRequest('/favorites');
   },
 
+  async syncFavorites(propertyIds: string[]) {
+    return apiRequest('/favorites/sync', {
+      method: 'POST',
+      body: JSON.stringify({ propertyIds }),
+    });
+  },
+
   async addFavorite(propertyId: string) {
     return apiRequest(`/favorites/${propertyId}`, { method: 'POST' });
   },
@@ -580,6 +587,81 @@ export const mysqlApi = {
 
   async checkFavorite(propertyId: string) {
     return apiRequest(`/favorites/check/${propertyId}`);
+  },
+
+  // 5b. Recherches enregistrées & Alertes (P2)
+  async getSavedSearches() {
+    return apiRequest('/saved-searches');
+  },
+
+  async createSavedSearch(payload: {
+    title: string;
+    filters: Record<string, any>;
+    notifyFrequency: 'instant' | 'daily';
+    isActive?: boolean;
+  }) {
+    return apiRequest('/saved-searches', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSavedSearch(
+    id: string,
+    payload: Partial<{
+      title: string;
+      filters: Record<string, any>;
+      notifyFrequency: 'instant' | 'daily';
+      isActive: boolean;
+    }>
+  ) {
+    return apiRequest(`/saved-searches/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteSavedSearch(id: string) {
+    return apiRequest(`/saved-searches/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getInAppAlertNotifications() {
+    return apiRequest('/alerts/notifications');
+  },
+
+  async markInAppAlertNotificationRead(id: string) {
+    return apiRequest(`/alerts/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'PATCH',
+    });
+  },
+
+  async markAllInAppAlertNotificationsRead() {
+    return apiRequest('/alerts/notifications/read-all', {
+      method: 'POST',
+    });
+  },
+
+  async deleteInAppAlertNotification(id: string) {
+    return apiRequest(`/alerts/notifications/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getAdminAlertsStats() {
+    return apiRequest('/alerts/admin-stats');
+  },
+
+  async runAdminAlerts(payload?: {
+    frequency?: 'all' | 'instant' | 'daily';
+    forceDaily?: boolean;
+    dryRun?: boolean;
+  }) {
+    return apiRequest('/alerts/admin-run', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
   },
 
   // 6. Messages & Demandes de Visites

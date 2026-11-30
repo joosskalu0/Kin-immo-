@@ -177,9 +177,9 @@ export function parseAppRoute(pathname: string, search = ''): ParsedAppRoute {
   // Pages principales Public
   if (cleanPath === '/rechercher') return { ...base, tab: 'search' };
   if (cleanPath === '/carte') return { ...base, tab: 'map' };
-  if (cleanPath === '/favoris') return { ...base, tab: 'wishlist' };
+  if (cleanPath === '/favoris' || cleanPath === '/compte/favoris') return { ...base, tab: 'wishlist' };
   if (cleanPath === '/comparer') return { ...base, tab: 'compare' };
-  if (cleanPath === '/alertes' || cleanPath === '/notifications') return { ...base, tab: 'alerts' };
+  if (cleanPath === '/alertes' || cleanPath === '/notifications' || cleanPath === '/compte/alertes') return { ...base, tab: 'alerts' };
   if (cleanPath === '/connexion') return { ...base, tab: 'auth', authView: 'login' };
   if (cleanPath === '/inscription') return { ...base, tab: 'auth', authView: 'register' };
   if (cleanPath === '/confirmer-email') return { ...base, tab: 'auth', authView: 'verify_email', authToken: params.get('token') };
