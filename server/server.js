@@ -5,12 +5,12 @@ const fs = require('fs');
 require('dotenv').config();
 
 const pool = require('./config/database');
-const { ensureProfileSchema } = require('./config/ensureProfileSchema');
+const { ensureProfileSchema, getSchemaStatus } = require('./config/ensureProfileSchema');
 const errorHandler = require('./middleware/errorHandler');
 const requestLogger = require('./middleware/logger');
 const { apiLimiter } = require('./middleware/rateLimiter');
 
-ensureProfileSchema().catch(() => {});
+ensureProfileSchema(pool).catch(() => {});
 
 // Import des routes de l'API
 const authRoutes = require('./routes/auth');
@@ -99,11 +99,14 @@ app.use('/api', apiLimiter);
 // Route de diagnostic et de vérification d'état (Healthcheck)
 app.get('/api/health', async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT 1 as connected');
+    await pool.query('SELECT 1 as connected');
+    const schemaInfo = await ensureProfileSchema(pool).catch(() => getSchemaStatus(pool));
     res.json({
       status: 'ok',
       service: 'Kinimmo REST API',
       database: 'MySQL Connected',
+      schemaStatus: schemaInfo?.schemaStatus || 'unknown',
+      missingProfileColumns: schemaInfo?.missingProfileColumns || [],
       timestamp: new Date().toISOString()
     });
   } catch (error) {

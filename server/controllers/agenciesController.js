@@ -7,6 +7,11 @@ const {
   normalizeSchedule,
   persistAvatarOrMedia
 } = require('../utils/profileSanitizers');
+const {
+  ensureProfileSchema,
+  hasColumn,
+  selectColumnOrNull
+} = require('../config/ensureProfileSchema');
 
 function mapAgencyRow(r) {
   const communes = parseStringArraySafe(r.communes);
@@ -45,6 +50,7 @@ function mapAgencyRow(r) {
  */
 async function getAgencies(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { commune, search } = req.query;
 
     let sql = `
@@ -57,8 +63,13 @@ async function getAgencies(req, res, next) {
     const params = [];
 
     if (commune && commune !== 'all') {
-      sql += ' AND (LOWER(ag.commune) = LOWER(?) OR LOWER(CAST(ag.communes AS CHAR)) LIKE LOWER(?))';
-      params.push(commune, `%${commune}%`);
+      if (hasColumn('agencies', 'communes', pool)) {
+        sql += ' AND (LOWER(ag.commune) = LOWER(?) OR LOWER(CAST(ag.communes AS CHAR)) LIKE LOWER(?))';
+        params.push(commune, `%${commune}%`);
+      } else {
+        sql += ' AND LOWER(ag.commune) = LOWER(?)';
+        params.push(commune);
+      }
     }
 
     if (search && search.trim() !== '') {
@@ -84,6 +95,7 @@ async function getAgencies(req, res, next) {
  */
 async function getAgencyById(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { id } = req.params;
 
     const [rows] = await pool.execute('SELECT * FROM agencies WHERE id = ? LIMIT 1', [id]);
@@ -93,11 +105,24 @@ async function getAgencyById(req, res, next) {
 
     const ag = rows[0];
 
+    const lastActiveExpr =
+      hasColumn('agents', 'last_active_at', pool) && hasColumn('users', 'last_active_at', pool)
+        ? 'COALESCE(a.last_active_at, u.last_active_at) as last_active_at'
+        : hasColumn('agents', 'last_active_at', pool)
+        ? 'a.last_active_at as last_active_at'
+        : hasColumn('users', 'last_active_at', pool)
+        ? 'u.last_active_at as last_active_at'
+        : 'NULL as last_active_at';
+
     // Liste des agents rattachés (avec horaires & dernière activité pour badge "Disponible maintenant")
     const [agentRows] = await pool.execute(
       `SELECT a.id, a.user_id, a.name, a.title, a.email, a.phone, a.whatsapp, a.avatar,
-              a.bio, a.specialties, a.operating_communes, a.languages, a.experience_years,
-              a.availability_schedule, COALESCE(a.last_active_at, u.last_active_at) as last_active_at,
+              a.bio, a.specialties,
+              ${selectColumnOrNull('agents', 'a', 'operating_communes', null, pool)},
+              a.languages,
+              ${selectColumnOrNull('agents', 'a', 'experience_years', null, pool)},
+              ${selectColumnOrNull('agents', 'a', 'availability_schedule', null, pool)},
+              ${lastActiveExpr},
               a.rating, a.review_count, a.is_verified
        FROM agents a
        LEFT JOIN users u ON a.user_id = u.id
@@ -158,6 +183,7 @@ async function getAgencyById(req, res, next) {
  */
 async function updateAgency(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { id } = req.params;
     const body = req.body || {};
     const {
@@ -204,8 +230,10 @@ async function updateAgency(req, res, next) {
 
     const normalizedCommunes = communes !== undefined ? parseStringArraySafe(communes) : undefined;
     if (normalizedCommunes !== undefined) {
-      sets.push('communes = ?');
-      params.push(JSON.stringify(normalizedCommunes));
+      if (hasColumn('agencies', 'communes', pool)) {
+        sets.push('communes = ?');
+        params.push(JSON.stringify(normalizedCommunes));
+      }
       sets.push('commune = ?');
       params.push(normalizedCommunes[0] || (commune ? String(commune).trim() : null));
     } else if (commune !== undefined) {
@@ -230,12 +258,12 @@ async function updateAgency(req, res, next) {
       sets.push('website = ?');
       params.push(safeWebsite);
     }
-    if (socialLinks !== undefined) {
+    if (socialLinks !== undefined && hasColumn('agencies', 'social_links', pool)) {
       const safeSocials = normalizeSocialLinks(socialLinks);
       sets.push('social_links = ?');
       params.push(JSON.stringify(safeSocials));
     }
-    if (openingHours !== undefined) {
+    if (openingHours !== undefined && hasColumn('agencies', 'opening_hours', pool)) {
       const safeHours = normalizeSchedule(openingHours);
       sets.push('opening_hours = ?');
       params.push(JSON.stringify(safeHours));
@@ -251,7 +279,7 @@ async function updateAgency(req, res, next) {
       sets.push('logo = ?');
       params.push(savedLogo);
     }
-    if (coverImage !== undefined) {
+    if (coverImage !== undefined && hasColumn('agencies', 'cover_image', pool)) {
       const savedCover = coverImage ? persistAvatarOrMedia(String(coverImage), `agency_cover_${id}`) : null;
       sets.push('cover_image = ?');
       params.push(savedCover);
@@ -279,7 +307,10 @@ async function updateAgency(req, res, next) {
 
     // Synchroniser les informations principales sur le compte utilisateur propriétaire
     if (existing[0].owner_user_id) {
-      const userSets = ['updated_at = NOW()', 'last_active_at = NOW()'];
+      const userSets = ['updated_at = NOW()'];
+      if (hasColumn('users', 'last_active_at', pool)) {
+        userSets.push('last_active_at = NOW()');
+      }
       const userParams = [];
       if (name !== undefined && String(name).trim().length >= 2) {
         userSets.push('agency_name = ?');

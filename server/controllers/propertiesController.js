@@ -13,6 +13,7 @@ const {
   validateVirtualTourDomain,
   hammingDistanceHex64,
 } = require('../services/cloudinaryRestService');
+const { ensureProfileSchema, selectColumnOrNull } = require('../config/ensureProfileSchema');
 
 /**
  * Sauvegarder une image base64 sur le disque local et retourner son URL publique
@@ -372,6 +373,7 @@ async function saveBase64Video(videoUrl) {
  */
 async function getProperties(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const {
       commune,
       type,
@@ -408,10 +410,11 @@ async function getProperties(req, res, next) {
       SELECT p.*,
              u.name as agent_user_name, u.email as agent_user_email, u.phone as agent_user_phone, u.whatsapp as agent_user_whatsapp,
              u.avatar as agent_user_avatar, u.is_verified as agent_user_verified, u.created_at as agent_user_created_at,
-             u.role as advertiser_role, u.last_active_at as user_last_active_at,
+             u.role as advertiser_role, ${selectColumnOrNull('users', 'u', 'last_active_at', 'user_last_active_at', pool)},
              a.name as agent_profile_name, a.email as agent_profile_email, a.phone as agent_profile_phone, a.whatsapp as agent_profile_whatsapp,
              a.avatar as agent_profile_avatar, a.is_verified as agent_profile_verified,
-             a.last_active_at as agent_last_active_at, a.availability_schedule as agent_availability_schedule,
+             ${selectColumnOrNull('agents', 'a', 'last_active_at', 'agent_last_active_at', pool)},
+             ${selectColumnOrNull('agents', 'a', 'availability_schedule', 'agent_availability_schedule', pool)},
              ag.name as agency_title, ag.logo as agency_logo, ag.phone as agency_phone, ag.whatsapp as agency_whatsapp,
              ag.email as agency_email, ag.manager_name as agency_manager_name, ag.is_verified as agency_verified
       FROM properties p
@@ -572,16 +575,18 @@ async function getProperties(req, res, next) {
  */
 async function getPropertyById(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { id } = req.params;
 
     const [rows] = await pool.execute(
       `SELECT p.*,
               u.name as agent_user_name, u.email as agent_user_email, u.phone as agent_user_phone, u.whatsapp as agent_user_whatsapp,
               u.avatar as agent_user_avatar, u.is_verified as agent_user_verified, u.created_at as agent_user_created_at,
-              u.role as advertiser_role, u.last_active_at as user_last_active_at,
+              u.role as advertiser_role, ${selectColumnOrNull('users', 'u', 'last_active_at', 'user_last_active_at', pool)},
               a.name as agent_profile_name, a.email as agent_profile_email, a.phone as agent_profile_phone, a.whatsapp as agent_profile_whatsapp,
               a.avatar as agent_profile_avatar, a.is_verified as agent_profile_verified,
-              a.last_active_at as agent_last_active_at, a.availability_schedule as agent_availability_schedule,
+              ${selectColumnOrNull('agents', 'a', 'last_active_at', 'agent_last_active_at', pool)},
+              ${selectColumnOrNull('agents', 'a', 'availability_schedule', 'agent_availability_schedule', pool)},
               ag.name as agency_title, ag.logo as agency_logo, ag.phone as agency_phone, ag.whatsapp as agency_whatsapp,
               ag.email as agency_email, ag.manager_name as agency_manager_name, ag.is_verified as agency_verified
        FROM properties p

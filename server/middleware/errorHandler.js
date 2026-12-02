@@ -38,6 +38,14 @@ function errorHandler(err, req, res, next) {
     });
   }
 
+  if (err.code === 'ER_BAD_FIELD_ERROR') {
+    return res.status(500).json({
+      success: false,
+      code: 'SCHEMA_MIGRATION_REQUIRED',
+      message: "La base de données est en cours de mise à jour. Réessayez dans un instant ou contactez l'administrateur."
+    });
+  }
+
   const statusCode = err.status || err.statusCode || 500;
   res.status(statusCode).json({
     success: false,

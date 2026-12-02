@@ -19,6 +19,7 @@ const {
   persistAvatarOrMedia,
   normalizeNotificationPreferences
 } = require('../utils/profileSanitizers');
+const { ensureProfileSchema, hasColumn } = require('../config/ensureProfileSchema');
 
 const ACCESS_COOKIE_NAME = 'kinimmo_access';
 const CSRF_COOKIE_NAME = 'kinimmo_csrf';
@@ -283,6 +284,7 @@ async function getMe(req, res, next) {
  */
 async function updateProfile(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const body = req.body || {};
     const {
       name,
@@ -295,7 +297,10 @@ async function updateProfile(req, res, next) {
       notificationPreferences
     } = body;
 
-    const sets = ['updated_at = NOW()', 'last_active_at = NOW()'];
+    const sets = ['updated_at = NOW()'];
+    if (hasColumn('users', 'last_active_at', pool)) {
+      sets.push('last_active_at = NOW()');
+    }
     const params = [];
 
     if (name !== undefined && String(name).trim().length >= 2) {
@@ -327,12 +332,12 @@ async function updateProfile(req, res, next) {
       sets.push('agency_name = ?');
       params.push(cleanAgency || null);
     }
-    if (preferredCommune !== undefined) {
+    if (preferredCommune !== undefined && hasColumn('users', 'preferred_commune', pool)) {
       const cleanCommune = String(preferredCommune || '').trim();
       sets.push('preferred_commune = ?');
       params.push(cleanCommune || null);
     }
-    if (notificationPreferences !== undefined) {
+    if (notificationPreferences !== undefined && hasColumn('users', 'notification_preferences', pool)) {
       const normalizedPrefs = notificationPreferences
         ? normalizeNotificationPreferences(notificationPreferences)
         : null;
@@ -344,7 +349,10 @@ async function updateProfile(req, res, next) {
     await pool.execute(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
 
     if (req.user.role === 'agent') {
-      const agentSets = ['updated_at = NOW()', 'last_active_at = NOW()'];
+      const agentSets = ['updated_at = NOW()'];
+      if (hasColumn('agents', 'last_active_at', pool)) {
+        agentSets.push('last_active_at = NOW()');
+      }
       const agentParams = [];
       if (name !== undefined && String(name).trim().length >= 2) {
         agentSets.push('name = ?');

@@ -1,4 +1,5 @@
 const pool = require('../config/database');
+const { ensureProfileSchema, selectColumnOrNull } = require('../config/ensureProfileSchema');
 
 /**
  * Récupérer un profil utilisateur public (avec protection stricte du téléphone d'un particulier)
@@ -6,11 +7,13 @@ const pool = require('../config/database');
  */
 async function getUserProfile(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { id } = req.params;
 
     const [rows] = await pool.execute(
       `SELECT id, name, email, phone, whatsapp, role, avatar, agency_name,
-              preferred_commune, is_verified, kinshasa_badge_verified, created_at
+              ${selectColumnOrNull('users', '', 'preferred_commune', null, pool)},
+              is_verified, kinshasa_badge_verified, created_at
        FROM users WHERE id = ? LIMIT 1`,
       [id]
     );
@@ -58,12 +61,16 @@ async function getUserProfile(req, res, next) {
  */
 async function getAllUsers(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { role, search } = req.query;
 
     let sql = `
       SELECT id, name, email, phone, whatsapp, role, agency_name, avatar,
-             preferred_commune, is_verified, kinshasa_badge_verified, rccm_or_nif,
-             plan_id, subscription_status, last_active_at, created_at
+             ${selectColumnOrNull('users', '', 'preferred_commune', null, pool)},
+             is_verified, kinshasa_badge_verified, rccm_or_nif,
+             plan_id, subscription_status,
+             ${selectColumnOrNull('users', '', 'last_active_at', null, pool)},
+             created_at
       FROM users WHERE 1=1
     `;
     const params = [];

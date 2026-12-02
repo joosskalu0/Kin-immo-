@@ -6,6 +6,11 @@ const {
   normalizeNotificationPreferences,
   persistAvatarOrMedia
 } = require('../utils/profileSanitizers');
+const {
+  ensureProfileSchema,
+  hasColumn,
+  selectColumnOrNull
+} = require('../config/ensureProfileSchema');
 
 function mapAgentRow(r) {
   const lastActiveRaw = r.last_active_at || r.user_last_active_at || null;
@@ -38,18 +43,31 @@ function mapAgentRow(r) {
   };
 }
 
+function buildUserSelectForAgents() {
+  return [
+    'u.name as user_name',
+    'u.email as user_email',
+    'u.phone as user_phone',
+    'u.whatsapp as user_whatsapp',
+    'u.avatar as user_avatar',
+    selectColumnOrNull('users', 'u', 'preferred_commune', null, pool),
+    selectColumnOrNull('users', 'u', 'notification_preferences', null, pool),
+    selectColumnOrNull('users', 'u', 'last_active_at', 'user_last_active_at', pool)
+  ].join(', ');
+}
+
 /**
  * Liste de tous les agents publics Kinimmo
  * GET /api/agents
  */
 async function getAgents(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { search } = req.query;
 
     let sql = `
       SELECT a.*,
-             u.name as user_name, u.email as user_email, u.phone as user_phone, u.whatsapp as user_whatsapp,
-             u.avatar as user_avatar, u.preferred_commune, u.notification_preferences, u.last_active_at as user_last_active_at,
+             ${buildUserSelectForAgents()},
              ag.name as joined_agency_name, ag.logo as agency_logo,
              (SELECT COUNT(*) FROM properties WHERE agent_id = a.user_id AND published = TRUE AND status != 'sold') as listings_count
       FROM agents a
@@ -60,9 +78,14 @@ async function getAgents(req, res, next) {
     const params = [];
 
     if (search && search.trim() !== '') {
-      sql += ' AND (a.name LIKE ? OR a.title LIKE ? OR a.email LIKE ? OR a.agency_name LIKE ?)';
+      const likeConds = ['a.name LIKE ?', 'a.title LIKE ?', 'a.email LIKE ?'];
       const term = `%${search.trim()}%`;
-      params.push(term, term, term, term);
+      params.push(term, term, term);
+      if (hasColumn('agents', 'agency_name', pool)) {
+        likeConds.push('a.agency_name LIKE ?');
+        params.push(term);
+      }
+      sql += ` AND (${likeConds.join(' OR ')})`;
     }
 
     sql += ' ORDER BY a.rating DESC, a.review_count DESC';
@@ -82,12 +105,12 @@ async function getAgents(req, res, next) {
  */
 async function getAgentById(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const { id } = req.params;
 
     const [rows] = await pool.execute(
       `SELECT a.*,
-              u.name as user_name, u.email as user_email, u.phone as user_phone, u.whatsapp as user_whatsapp,
-              u.avatar as user_avatar, u.preferred_commune, u.notification_preferences, u.last_active_at as user_last_active_at,
+              ${buildUserSelectForAgents()},
               ag.name as joined_agency_name, ag.logo as agency_logo, ag.phone as agency_phone
        FROM agents a
        LEFT JOIN users u ON a.user_id = u.id
@@ -129,6 +152,7 @@ async function getAgentById(req, res, next) {
  */
 async function updateAgentProfile(req, res, next) {
   try {
+    await ensureProfileSchema(pool);
     const body = req.body || {};
     const {
       name,
@@ -167,7 +191,10 @@ async function updateAgentProfile(req, res, next) {
         : undefined;
 
     // Synchroniser les champs sur `users`
-    const userSets = ['updated_at = NOW()', 'last_active_at = NOW()'];
+    const userSets = ['updated_at = NOW()'];
+    if (hasColumn('users', 'last_active_at', pool)) {
+      userSets.push('last_active_at = NOW()');
+    }
     const userParams = [];
     if (name !== undefined && String(name).trim().length >= 2) {
       userSets.push('name = ?');
@@ -185,11 +212,11 @@ async function updateAgentProfile(req, res, next) {
       userSets.push('avatar = ?');
       userParams.push(savedAvatar);
     }
-    if (preferredCommune !== undefined) {
+    if (preferredCommune !== undefined && hasColumn('users', 'preferred_commune', pool)) {
       userSets.push('preferred_commune = ?');
       userParams.push(String(preferredCommune || '').trim() || null);
     }
-    if (notificationPreferences !== undefined) {
+    if (notificationPreferences !== undefined && hasColumn('users', 'notification_preferences', pool)) {
       const prefs = notificationPreferences ? normalizeNotificationPreferences(notificationPreferences) : null;
       userSets.push('notification_preferences = ?');
       userParams.push(prefs ? JSON.stringify(prefs) : null);
@@ -218,35 +245,65 @@ async function updateAgentProfile(req, res, next) {
 
     if (existingAgent.length === 0) {
       const newAgentId = `agent_${Date.now()}`;
+      const insertCols = [
+        'id', 'user_id', 'name', 'title', 'email', 'phone', 'whatsapp', 'avatar',
+        'agency_id', 'bio', 'specialties', 'languages'
+      ];
+      const insertPlaceholders = ['?', '?', '?', '?', '?', '?', '?', '?', '?', '?', '?', '?'];
+      const insertVals = [
+        newAgentId,
+        req.user.id,
+        (name && String(name).trim()) || req.user.name || '',
+        title !== undefined ? String(title || '').trim() : '',
+        req.user.email || null,
+        phone !== undefined ? (String(phone || '').trim() || null) : null,
+        whatsapp !== undefined ? (String(whatsapp || '').trim() || null) : null,
+        savedAvatar !== undefined ? savedAvatar : null,
+        resolvedAgencyId ?? null,
+        bio !== undefined ? (String(bio || '').trim() || null) : null,
+        specialties !== undefined ? JSON.stringify(parseStringArraySafe(specialties)) : null,
+        languages !== undefined ? JSON.stringify(parseStringArraySafe(languages)) : null
+      ];
+
+      if (hasColumn('agents', 'agency_name', pool)) {
+        insertCols.push('agency_name');
+        insertPlaceholders.push('?');
+        insertVals.push(resolvedAgencyName ?? null);
+      }
+      if (hasColumn('agents', 'operating_communes', pool)) {
+        insertCols.push('operating_communes');
+        insertPlaceholders.push('?');
+        insertVals.push(operatingCommunes !== undefined ? JSON.stringify(parseStringArraySafe(operatingCommunes)) : null);
+      }
+      if (hasColumn('agents', 'experience_years', pool)) {
+        insertCols.push('experience_years');
+        insertPlaceholders.push('?');
+        insertVals.push(parsedExp !== undefined ? parsedExp : null);
+      }
+      if (hasColumn('agents', 'professional_card_number', pool)) {
+        insertCols.push('professional_card_number');
+        insertPlaceholders.push('?');
+        insertVals.push(professionalCardNumber !== undefined ? (String(professionalCardNumber || '').trim() || null) : null);
+      }
+      if (hasColumn('agents', 'availability_schedule', pool)) {
+        insertCols.push('availability_schedule');
+        insertPlaceholders.push('?');
+        insertVals.push(normalizedSchedule !== undefined ? JSON.stringify(normalizedSchedule) : null);
+      }
+      if (hasColumn('agents', 'last_active_at', pool)) {
+        insertCols.push('last_active_at');
+        insertPlaceholders.push('NOW()');
+      }
+
       await pool.execute(
-        `INSERT INTO agents (
-          id, user_id, name, title, email, phone, whatsapp, avatar,
-          agency_id, agency_name, bio, specialties, operating_communes,
-          languages, experience_years, professional_card_number,
-          availability_schedule, last_active_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-        [
-          newAgentId,
-          req.user.id,
-          (name && String(name).trim()) || req.user.name || '',
-          title !== undefined ? String(title || '').trim() : '',
-          req.user.email || null,
-          phone !== undefined ? (String(phone || '').trim() || null) : null,
-          whatsapp !== undefined ? (String(whatsapp || '').trim() || null) : null,
-          savedAvatar !== undefined ? savedAvatar : null,
-          resolvedAgencyId ?? null,
-          resolvedAgencyName ?? null,
-          bio !== undefined ? (String(bio || '').trim() || null) : null,
-          specialties !== undefined ? JSON.stringify(parseStringArraySafe(specialties)) : null,
-          operatingCommunes !== undefined ? JSON.stringify(parseStringArraySafe(operatingCommunes)) : null,
-          languages !== undefined ? JSON.stringify(parseStringArraySafe(languages)) : null,
-          parsedExp !== undefined ? parsedExp : null,
-          professionalCardNumber !== undefined ? (String(professionalCardNumber || '').trim() || null) : null,
-          normalizedSchedule !== undefined ? JSON.stringify(normalizedSchedule) : null
-        ]
+        `INSERT INTO agents (${insertCols.join(', ')}) VALUES (${insertPlaceholders.join(', ')})`,
+        insertVals
       );
     } else {
-      const agentSets = ['updated_at = NOW()', 'last_active_at = NOW()'];
+      const agentSets = ['updated_at = NOW()'];
+      if (hasColumn('agents', 'last_active_at', pool)) {
+        agentSets.push('last_active_at = NOW()');
+      }
       const agentParams = [];
 
       if (name !== undefined && String(name).trim().length >= 2) {
@@ -265,7 +322,7 @@ async function updateAgentProfile(req, res, next) {
         agentSets.push('specialties = ?');
         agentParams.push(JSON.stringify(parseStringArraySafe(specialties)));
       }
-      if (operatingCommunes !== undefined) {
+      if (operatingCommunes !== undefined && hasColumn('agents', 'operating_communes', pool)) {
         agentSets.push('operating_communes = ?');
         agentParams.push(JSON.stringify(parseStringArraySafe(operatingCommunes)));
       }
@@ -273,11 +330,11 @@ async function updateAgentProfile(req, res, next) {
         agentSets.push('languages = ?');
         agentParams.push(JSON.stringify(parseStringArraySafe(languages)));
       }
-      if (parsedExp !== undefined) {
+      if (parsedExp !== undefined && hasColumn('agents', 'experience_years', pool)) {
         agentSets.push('experience_years = ?');
         agentParams.push(Number.isFinite(parsedExp) ? parsedExp : null);
       }
-      if (professionalCardNumber !== undefined) {
+      if (professionalCardNumber !== undefined && hasColumn('agents', 'professional_card_number', pool)) {
         agentSets.push('professional_card_number = ?');
         agentParams.push(String(professionalCardNumber || '').trim() || null);
       }
@@ -285,11 +342,11 @@ async function updateAgentProfile(req, res, next) {
         agentSets.push('agency_id = ?');
         agentParams.push(resolvedAgencyId);
       }
-      if (resolvedAgencyName !== undefined) {
+      if (resolvedAgencyName !== undefined && hasColumn('agents', 'agency_name', pool)) {
         agentSets.push('agency_name = ?');
         agentParams.push(resolvedAgencyName);
       }
-      if (normalizedSchedule !== undefined) {
+      if (normalizedSchedule !== undefined && hasColumn('agents', 'availability_schedule', pool)) {
         agentSets.push('availability_schedule = ?');
         agentParams.push(JSON.stringify(normalizedSchedule));
       }
@@ -312,8 +369,7 @@ async function updateAgentProfile(req, res, next) {
 
     const [updatedRows] = await pool.execute(
       `SELECT a.*,
-              u.name as user_name, u.email as user_email, u.phone as user_phone, u.whatsapp as user_whatsapp,
-              u.avatar as user_avatar, u.preferred_commune, u.notification_preferences, u.last_active_at as user_last_active_at,
+              ${buildUserSelectForAgents()},
               ag.name as joined_agency_name, ag.logo as agency_logo
        FROM agents a
        LEFT JOIN users u ON a.user_id = u.id

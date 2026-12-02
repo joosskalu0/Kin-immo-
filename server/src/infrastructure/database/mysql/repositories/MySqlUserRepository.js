@@ -8,6 +8,11 @@
 
 const IUserRepository = require('../../../../core/ports/repositories/IUserRepository');
 const User = require('../../../../core/domain/user/User');
+const {
+  ensureProfileSchema,
+  hasColumn,
+  selectColumnOrNull
+} = require('../../../../../config/ensureProfileSchema');
 
 class MySqlUserRepository extends IUserRepository {
   /**
@@ -16,6 +21,31 @@ class MySqlUserRepository extends IUserRepository {
   constructor(pool) {
     super();
     this.pool = pool;
+  }
+
+  _buildSelectColumns() {
+    return [
+      'id',
+      'name',
+      'email',
+      'password_hash',
+      'phone',
+      'whatsapp',
+      'role',
+      selectColumnOrNull('users', '', 'preferred_commune', null, this.pool),
+      selectColumnOrNull('users', '', 'notification_preferences', null, this.pool),
+      'agency_id',
+      'agency_name',
+      'avatar',
+      'is_verified',
+      'kinshasa_badge_verified',
+      'rccm_or_nif',
+      'plan_id',
+      'subscription_status',
+      selectColumnOrNull('users', '', 'last_active_at', null, this.pool),
+      'created_at',
+      'updated_at'
+    ].join(', ');
   }
 
   /**
@@ -55,11 +85,9 @@ class MySqlUserRepository extends IUserRepository {
    * @returns {Promise<User|null>}
    */
   async findById(id) {
+    await ensureProfileSchema(this.pool);
     const query = `
-      SELECT id, name, email, password_hash, phone, whatsapp, role,
-             preferred_commune, notification_preferences,
-             agency_id, agency_name, avatar, is_verified, kinshasa_badge_verified,
-             rccm_or_nif, plan_id, subscription_status, last_active_at, created_at, updated_at
+      SELECT ${this._buildSelectColumns()}
       FROM users
       WHERE id = ?
       LIMIT 1
@@ -80,11 +108,10 @@ class MySqlUserRepository extends IUserRepository {
     const clean = String(identifier || '').trim();
     if (!clean) return null;
 
+    await ensureProfileSchema(this.pool);
+
     const baseSelect = `
-      SELECT id, name, email, password_hash, phone, whatsapp, role,
-             preferred_commune, notification_preferences,
-             agency_id, agency_name, avatar, is_verified, kinshasa_badge_verified,
-             rccm_or_nif, plan_id, subscription_status, last_active_at, created_at, updated_at
+      SELECT ${this._buildSelectColumns()}
       FROM users
     `;
 
@@ -140,17 +167,19 @@ class MySqlUserRepository extends IUserRepository {
    * @returns {Promise<User>}
    */
   async create(user) {
+    await ensureProfileSchema(this.pool);
     const userId = user.id || `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-    const query = `
-      INSERT INTO users (
-        id, name, email, password_hash, phone, whatsapp, role,
-        preferred_commune, notification_preferences,
-        agency_id, agency_name, avatar, is_verified, kinshasa_badge_verified,
-        rccm_or_nif, plan_id, subscription_status, last_active_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-    `;
-
+    const columns = [
+      'id',
+      'name',
+      'email',
+      'password_hash',
+      'phone',
+      'whatsapp',
+      'role'
+    ];
+    const placeholders = ['?', '?', '?', '?', '?', '?', '?'];
     const values = [
       userId,
       user.name,
@@ -158,9 +187,32 @@ class MySqlUserRepository extends IUserRepository {
       user.password_hash,
       user.phone,
       user.whatsapp,
-      user.role,
-      user.preferred_commune || null,
-      user.notification_preferences ? JSON.stringify(user.notification_preferences) : null,
+      user.role
+    ];
+
+    if (hasColumn('users', 'preferred_commune', this.pool)) {
+      columns.push('preferred_commune');
+      placeholders.push('?');
+      values.push(user.preferred_commune || null);
+    }
+    if (hasColumn('users', 'notification_preferences', this.pool)) {
+      columns.push('notification_preferences');
+      placeholders.push('?');
+      values.push(user.notification_preferences ? JSON.stringify(user.notification_preferences) : null);
+    }
+
+    columns.push(
+      'agency_id',
+      'agency_name',
+      'avatar',
+      'is_verified',
+      'kinshasa_badge_verified',
+      'rccm_or_nif',
+      'plan_id',
+      'subscription_status'
+    );
+    placeholders.push('?', '?', '?', '?', '?', '?', '?', '?');
+    values.push(
       user.agency_id,
       user.agency_name,
       user.avatar,
@@ -169,17 +221,29 @@ class MySqlUserRepository extends IUserRepository {
       user.rccm_or_nif,
       user.plan_id,
       user.subscription_status
-    ];
+    );
 
+    if (hasColumn('users', 'last_active_at', this.pool)) {
+      columns.push('last_active_at');
+      placeholders.push('NOW()');
+    }
+
+    const query = `INSERT INTO users (${columns.join(', ')}) VALUES (${placeholders.join(', ')})`;
     await this.pool.execute(query, values);
 
     // Si rôle Agent, création de l'enregistrement dans agents si absent (sans valeurs de démonstration)
     if (user.role === 'agent') {
       const agentId = `agent_${Date.now()}`;
+      const agentCols = ['id', 'user_id', 'name', 'email', 'phone', 'whatsapp', 'title'];
+      const agentPlaceholders = ['?', '?', '?', '?', '?', '?', '?'];
+      const agentVals = [agentId, userId, user.name, user.email, user.phone || null, user.whatsapp || null, ''];
+      if (hasColumn('agents', 'last_active_at', this.pool)) {
+        agentCols.push('last_active_at');
+        agentPlaceholders.push('NOW()');
+      }
       await this.pool.execute(
-        `INSERT IGNORE INTO agents (id, user_id, name, email, phone, whatsapp, title, last_active_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
-        [agentId, userId, user.name, user.email, user.phone || null, user.whatsapp || null, '']
+        `INSERT IGNORE INTO agents (${agentCols.join(', ')}) VALUES (${agentPlaceholders.join(', ')})`,
+        agentVals
       );
     }
 
@@ -205,33 +269,41 @@ class MySqlUserRepository extends IUserRepository {
    * @returns {Promise<User>}
    */
   async update(user) {
-    const query = `
-      UPDATE users SET
-        name = ?,
-        phone = ?,
-        whatsapp = ?,
-        avatar = ?,
-        preferred_commune = ?,
-        notification_preferences = ?,
-        rccm_or_nif = ?,
-        agency_id = ?,
-        agency_name = ?,
-        last_active_at = NOW()
-      WHERE id = ?
-    `;
+    await ensureProfileSchema(this.pool);
 
+    const sets = [
+      'name = ?',
+      'phone = ?',
+      'whatsapp = ?',
+      'avatar = ?',
+      'rccm_or_nif = ?',
+      'agency_id = ?',
+      'agency_name = ?'
+    ];
     const values = [
       user.name,
       user.phone,
       user.whatsapp,
       user.avatar,
-      user.preferred_commune || null,
-      user.notification_preferences ? JSON.stringify(user.notification_preferences) : null,
       user.rccm_or_nif,
       user.agency_id || null,
-      user.agency_name,
-      user.id
+      user.agency_name
     ];
+
+    if (hasColumn('users', 'preferred_commune', this.pool)) {
+      sets.push('preferred_commune = ?');
+      values.push(user.preferred_commune || null);
+    }
+    if (hasColumn('users', 'notification_preferences', this.pool)) {
+      sets.push('notification_preferences = ?');
+      values.push(user.notification_preferences ? JSON.stringify(user.notification_preferences) : null);
+    }
+    if (hasColumn('users', 'last_active_at', this.pool)) {
+      sets.push('last_active_at = NOW()');
+    }
+
+    values.push(user.id);
+    const query = `UPDATE users SET ${sets.join(', ')} WHERE id = ?`;
 
     await this.pool.execute(query, values);
     return this.findById(user.id);

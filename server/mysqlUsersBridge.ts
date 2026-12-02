@@ -138,10 +138,151 @@ export function mergeAccountIntoMemory(
   return record;
 }
 
+type BridgeColumnSpec = {
+  name: string;
+  definition: string;
+  fallbackDefinition?: string;
+};
+
+const BRIDGE_P1_COLUMNS: Record<'users' | 'agencies' | 'agents', BridgeColumnSpec[]> = {
+  users: [
+    { name: 'preferred_commune', definition: 'VARCHAR(100) DEFAULT NULL' },
+    { name: 'notification_preferences', definition: 'JSON DEFAULT NULL', fallbackDefinition: 'LONGTEXT DEFAULT NULL' },
+    { name: 'last_active_at', definition: 'TIMESTAMP NULL DEFAULT NULL' },
+  ],
+  agencies: [
+    { name: 'cover_image', definition: 'TEXT DEFAULT NULL' },
+    { name: 'communes', definition: 'JSON DEFAULT NULL', fallbackDefinition: 'LONGTEXT DEFAULT NULL' },
+    { name: 'social_links', definition: 'JSON DEFAULT NULL', fallbackDefinition: 'LONGTEXT DEFAULT NULL' },
+    { name: 'opening_hours', definition: 'JSON DEFAULT NULL', fallbackDefinition: 'LONGTEXT DEFAULT NULL' },
+  ],
+  agents: [
+    { name: 'agency_name', definition: 'VARCHAR(255) DEFAULT NULL' },
+    { name: 'operating_communes', definition: 'JSON DEFAULT NULL', fallbackDefinition: 'LONGTEXT DEFAULT NULL' },
+    { name: 'experience_years', definition: 'INT DEFAULT NULL' },
+    { name: 'professional_card_number', definition: 'VARCHAR(120) DEFAULT NULL' },
+    { name: 'availability_schedule', definition: 'JSON DEFAULT NULL', fallbackDefinition: 'LONGTEXT DEFAULT NULL' },
+    { name: 'last_active_at', definition: 'TIMESTAMP NULL DEFAULT NULL' },
+  ],
+};
+
+const BRIDGE_P1_MODIFIES = [
+  'ALTER TABLE `agencies` MODIFY COLUMN `email` VARCHAR(255) DEFAULT NULL',
+  "ALTER TABLE `agents` MODIFY COLUMN `title` VARCHAR(255) DEFAULT ''",
+  'ALTER TABLE `agents` MODIFY COLUMN `email` VARCHAR(255) DEFAULT NULL',
+  'ALTER TABLE `agents` MODIFY COLUMN `phone` VARCHAR(50) DEFAULT NULL',
+];
+
+type BridgeSchemaState = {
+  checked: boolean;
+  inFlight: Promise<void> | null;
+  introspectedTables: Set<string>;
+  columnsByTable: Map<string, Set<string>>;
+};
+
+const bridgeSchemaStates = new WeakMap<Pool, BridgeSchemaState>();
+
+function getBridgeSchemaState(pool: Pool): BridgeSchemaState {
+  let state = bridgeSchemaStates.get(pool);
+  if (!state) {
+    state = {
+      checked: false,
+      inFlight: null,
+      introspectedTables: new Set(),
+      columnsByTable: new Map(),
+    };
+    bridgeSchemaStates.set(pool, state);
+  }
+  return state;
+}
+
+export function hasBridgeColumn(pool: Pool, tableName: string, columnName: string): boolean {
+  const state = bridgeSchemaStates.get(pool);
+  const tbl = tableName.trim().toLowerCase();
+  const col = columnName.trim().toLowerCase();
+  if (!state || !state.introspectedTables.has(tbl)) {
+    return true;
+  }
+  return Boolean(state.columnsByTable.get(tbl)?.has(col));
+}
+
+async function runBridgeSchemaCheck(pool: Pool, state: BridgeSchemaState): Promise<void> {
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT TABLE_NAME, COLUMN_NAME
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME IN ('users', 'agencies', 'agents')`
+    );
+
+    if (Array.isArray(rows) && rows.length > 0) {
+      for (const row of rows) {
+        const tbl = String(row.TABLE_NAME || row.table_name || '').trim().toLowerCase();
+        const col = String(row.COLUMN_NAME || row.column_name || '').trim().toLowerCase();
+        if (!tbl || !col) continue;
+        state.introspectedTables.add(tbl);
+        if (!state.columnsByTable.has(tbl)) {
+          state.columnsByTable.set(tbl, new Set());
+        }
+        state.columnsByTable.get(tbl)!.add(col);
+      }
+    }
+
+    if (state.introspectedTables.size > 0) {
+      for (const [tableName, specs] of Object.entries(BRIDGE_P1_COLUMNS)) {
+        if (!state.introspectedTables.has(tableName)) continue;
+        const existingCols = state.columnsByTable.get(tableName)!;
+        for (const spec of specs) {
+          if (existingCols.has(spec.name)) continue;
+          try {
+            await pool.query(`ALTER TABLE \`${tableName}\` ADD COLUMN \`${spec.name}\` ${spec.definition}`);
+            existingCols.add(spec.name);
+          } catch (err: any) {
+            if (err?.code === 'ER_DUP_FIELDNAME' || err?.errno === 1060) {
+              existingCols.add(spec.name);
+            } else if (spec.fallbackDefinition) {
+              try {
+                await pool.query(`ALTER TABLE \`${tableName}\` ADD COLUMN \`${spec.name}\` ${spec.fallbackDefinition}`);
+                existingCols.add(spec.name);
+              } catch (fbErr: any) {
+                if (fbErr?.code === 'ER_DUP_FIELDNAME' || fbErr?.errno === 1060) {
+                  existingCols.add(spec.name);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      for (const modifySql of BRIDGE_P1_MODIFIES) {
+        try {
+          await pool.query(modifySql);
+        } catch {}
+      }
+    }
+  } catch (err: any) {
+    console.warn('[MySQL Auth Bridge] Vérification schéma profil P1 impossible:', err?.message || err);
+  } finally {
+    state.checked = true;
+  }
+}
+
+export async function ensureBridgeProfileSchema(pool: Pool): Promise<void> {
+  const state = getBridgeSchemaState(pool);
+  if (state.checked) return;
+  if (!state.inFlight) {
+    state.inFlight = runBridgeSchemaCheck(pool, state).finally(() => {
+      state.inFlight = null;
+    });
+  }
+  await state.inFlight;
+}
+
 export async function loadAllMysqlUsers(): Promise<StoredAccountRecord[]> {
   const pool = getMysqlPool();
   if (!pool) return [];
   try {
+    await ensureBridgeProfileSchema(pool);
     const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM users ORDER BY created_at DESC LIMIT 1000');
     return (rows || [])
       .filter((row) => !isMysqlRowSuspended(row))
@@ -162,6 +303,7 @@ export async function findMysqlUserByIdentifier(
   if (!trimmed) return { record: null, suspended: false };
 
   try {
+    await ensureBridgeProfileSchema(pool);
     if (trimmed.includes('@')) {
       const cleanEmail = normalizeEmailAddress(trimmed);
       const [rows] = await pool.execute<RowDataPacket[]>(
@@ -211,6 +353,7 @@ export async function findMysqlUserById(id: string): Promise<StoredAccountRecord
   const pool = getMysqlPool();
   if (!pool || !id) return null;
   try {
+    await ensureBridgeProfileSchema(pool);
     const [rows] = await pool.execute<RowDataPacket[]>(
       'SELECT * FROM users WHERE id = ? LIMIT 1',
       [id]
@@ -227,6 +370,7 @@ export async function insertMysqlUser(record: StoredAccountRecord): Promise<void
   const pool = getMysqlPool();
   if (!pool) return;
   try {
+    await ensureBridgeProfileSchema(pool);
     const emailVal = record.email || `${record.id}@phone.kinimmo.cd`;
     await pool.execute(
       `INSERT IGNORE INTO users (
@@ -307,7 +451,11 @@ export async function updateMysqlUserProfile(
   const pool = getMysqlPool();
   if (!pool || !id) return;
   try {
-    const sets: string[] = ['updated_at = NOW()', 'last_active_at = NOW()'];
+    await ensureBridgeProfileSchema(pool);
+    const sets: string[] = ['updated_at = NOW()'];
+    if (hasBridgeColumn(pool, 'users', 'last_active_at')) {
+      sets.push('last_active_at = NOW()');
+    }
     const params: any[] = [];
 
     if (updates.name !== undefined) {
@@ -338,11 +486,14 @@ export async function updateMysqlUserProfile(
       sets.push('agency_name = ?');
       params.push(updates.agencyName || null);
     }
-    if (updates.preferredCommune !== undefined) {
+    if (updates.preferredCommune !== undefined && hasBridgeColumn(pool, 'users', 'preferred_commune')) {
       sets.push('preferred_commune = ?');
       params.push(updates.preferredCommune || null);
     }
-    if (updates.notificationPreferences !== undefined) {
+    if (
+      updates.notificationPreferences !== undefined &&
+      hasBridgeColumn(pool, 'users', 'notification_preferences')
+    ) {
       sets.push('notification_preferences = ?');
       params.push(updates.notificationPreferences ? JSON.stringify(updates.notificationPreferences) : null);
     }
@@ -358,8 +509,13 @@ export async function touchMysqlUserActivity(id: string): Promise<void> {
   const pool = getMysqlPool();
   if (!pool || !id) return;
   try {
-    await pool.execute('UPDATE users SET last_active_at = NOW() WHERE id = ?', [id]);
-    await pool.execute('UPDATE agents SET last_active_at = NOW() WHERE user_id = ?', [id]);
+    await ensureBridgeProfileSchema(pool);
+    if (hasBridgeColumn(pool, 'users', 'last_active_at')) {
+      await pool.execute('UPDATE users SET last_active_at = NOW() WHERE id = ?', [id]);
+    }
+    if (hasBridgeColumn(pool, 'agents', 'last_active_at')) {
+      await pool.execute('UPDATE agents SET last_active_at = NOW() WHERE user_id = ?', [id]);
+    }
   } catch {}
 }
 
@@ -370,42 +526,58 @@ export async function updateMysqlAgentProfile(
   const pool = getMysqlPool();
   if (!pool || !userId) return;
   try {
+    await ensureBridgeProfileSchema(pool);
     const [existing] = await pool.execute<RowDataPacket[]>(
       'SELECT id FROM agents WHERE user_id = ? LIMIT 1',
       [userId]
     );
     if (!existing || existing.length === 0) {
+      const cols: string[] = ['id', 'user_id', 'name', 'title', 'email', 'phone', 'whatsapp', 'avatar', 'agency_id', 'bio', 'specialties', 'languages'];
+      const vals: any[] = [
+        `agent_${Date.now()}`,
+        userId,
+        updates.name || '',
+        updates.title || '',
+        updates.email || null,
+        updates.phone || null,
+        updates.whatsapp || null,
+        updates.avatar || null,
+        updates.agencyId || null,
+        updates.bio || null,
+        updates.specialties ? JSON.stringify(updates.specialties) : null,
+        updates.languages ? JSON.stringify(updates.languages) : null,
+      ];
+
+      const optionalInserts: Array<[string, any]> = [
+        ['agency_name', updates.agencyName || null],
+        ['operating_communes', updates.operatingCommunes ? JSON.stringify(updates.operatingCommunes) : null],
+        ['experience_years', updates.experienceYears ?? null],
+        ['professional_card_number', updates.professionalCardNumber || null],
+        ['availability_schedule', updates.availabilitySchedule ? JSON.stringify(updates.availabilitySchedule) : null],
+      ];
+      for (const [colName, val] of optionalInserts) {
+        if (hasBridgeColumn(pool, 'agents', colName)) {
+          cols.push(colName);
+          vals.push(val);
+        }
+      }
+      const placeholders = cols.map(() => '?');
+      if (hasBridgeColumn(pool, 'agents', 'last_active_at')) {
+        cols.push('last_active_at');
+        placeholders.push('NOW()');
+      }
+
       await pool.execute(
-        `INSERT INTO agents (
-          id, user_id, name, title, email, phone, whatsapp, avatar,
-          agency_id, agency_name, bio, specialties, operating_communes,
-          languages, experience_years, professional_card_number,
-          availability_schedule, last_active_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-        [
-          `agent_${Date.now()}`,
-          userId,
-          updates.name || '',
-          updates.title || '',
-          updates.email || null,
-          updates.phone || null,
-          updates.whatsapp || null,
-          updates.avatar || null,
-          updates.agencyId || null,
-          updates.agencyName || null,
-          updates.bio || null,
-          updates.specialties ? JSON.stringify(updates.specialties) : null,
-          updates.operatingCommunes ? JSON.stringify(updates.operatingCommunes) : null,
-          updates.languages ? JSON.stringify(updates.languages) : null,
-          updates.experienceYears ?? null,
-          updates.professionalCardNumber || null,
-          updates.availabilitySchedule ? JSON.stringify(updates.availabilitySchedule) : null,
-        ]
+        `INSERT INTO agents (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
+        vals
       );
       return;
     }
 
-    const sets: string[] = ['updated_at = NOW()', 'last_active_at = NOW()'];
+    const sets: string[] = ['updated_at = NOW()'];
+    if (hasBridgeColumn(pool, 'agents', 'last_active_at')) {
+      sets.push('last_active_at = NOW()');
+    }
     const params: any[] = [];
     const mapFields: Array<[string, string, (v: any) => any]> = [
       ['name', 'name', (v) => v || null],
@@ -425,7 +597,7 @@ export async function updateMysqlAgentProfile(
       ['availabilitySchedule', 'availability_schedule', (v) => (v ? JSON.stringify(v) : null)],
     ];
     for (const [key, col, fmt] of mapFields) {
-      if (updates[key] !== undefined) {
+      if (updates[key] !== undefined && hasBridgeColumn(pool, 'agents', col)) {
         sets.push(`${col} = ?`);
         params.push(fmt(updates[key]));
       }
@@ -445,6 +617,7 @@ export async function updateMysqlAgencyProfile(
   const pool = getMysqlPool();
   if (!pool || !agencyId) return;
   try {
+    await ensureBridgeProfileSchema(pool);
     const [existing] = await pool.execute<RowDataPacket[]>(
       'SELECT id FROM agencies WHERE id = ? LIMIT 1',
       [agencyId]
@@ -452,32 +625,57 @@ export async function updateMysqlAgencyProfile(
     const communesList = Array.isArray(updates.communes) ? updates.communes : [];
     const primaryCommune = updates.commune || communesList[0] || null;
     if (!existing || existing.length === 0) {
+      const cols: string[] = [
+        'id',
+        'name',
+        'logo',
+        'address',
+        'city',
+        'commune',
+        'phone',
+        'whatsapp',
+        'email',
+        'website',
+        'manager_name',
+        'rccm',
+        'nif',
+        'description',
+        'owner_user_id',
+      ];
+      const vals: any[] = [
+        agencyId,
+        updates.name || '',
+        updates.logo || null,
+        updates.address || null,
+        'Kinshasa',
+        primaryCommune,
+        updates.phone || null,
+        updates.whatsapp || null,
+        updates.email || null,
+        updates.website || null,
+        updates.managerName || null,
+        updates.rccm || null,
+        updates.nif || null,
+        updates.description || null,
+        ownerUserId || null,
+      ];
+
+      const optionalInserts: Array<[string, any]> = [
+        ['cover_image', updates.coverImage || null],
+        ['communes', communesList.length > 0 ? JSON.stringify(communesList) : null],
+        ['social_links', updates.socialLinks ? JSON.stringify(updates.socialLinks) : null],
+        ['opening_hours', updates.openingHours ? JSON.stringify(updates.openingHours) : null],
+      ];
+      for (const [colName, val] of optionalInserts) {
+        if (hasBridgeColumn(pool, 'agencies', colName)) {
+          cols.push(colName);
+          vals.push(val);
+        }
+      }
+
       await pool.execute(
-        `INSERT INTO agencies (
-          id, name, logo, cover_image, address, city, commune, communes,
-          phone, whatsapp, email, website, social_links, opening_hours,
-          manager_name, rccm, nif, description, owner_user_id
-        ) VALUES (?, ?, ?, ?, ?, 'Kinshasa', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          agencyId,
-          updates.name || '',
-          updates.logo || null,
-          updates.coverImage || null,
-          updates.address || null,
-          primaryCommune,
-          communesList.length > 0 ? JSON.stringify(communesList) : null,
-          updates.phone || null,
-          updates.whatsapp || null,
-          updates.email || null,
-          updates.website || null,
-          updates.socialLinks ? JSON.stringify(updates.socialLinks) : null,
-          updates.openingHours ? JSON.stringify(updates.openingHours) : null,
-          updates.managerName || null,
-          updates.rccm || null,
-          updates.nif || null,
-          updates.description || null,
-          ownerUserId || null,
-        ]
+        `INSERT INTO agencies (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+        vals
       );
       return;
     }
@@ -503,7 +701,7 @@ export async function updateMysqlAgencyProfile(
       ['description', 'description', (v) => v || null],
     ];
     for (const [key, col, fmt] of mapFields) {
-      if (updates[key] !== undefined) {
+      if (updates[key] !== undefined && hasBridgeColumn(pool, 'agencies', col)) {
         sets.push(`${col} = ?`);
         params.push(fmt(updates[key]));
       }
