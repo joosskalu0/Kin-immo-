@@ -1,7 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Property, ListingLifecycleStatus, LeadRequest, AgencyCollaborator, AgencyTransaction, AgencyRole } from '../../types';
+import { Property, ListingLifecycleStatus, LeadRequest, AgencyCollaborator, AgencyTransaction, AgencyRole, AvailabilitySchedule, SocialLinks } from '../../types';
 import { dispatchAppNavigate } from '../../utils/navigation';
+import { KINSHASA_COMMUNES_LIST } from '../../data/kinshasaLocations';
+import {
+  createEmptyAvailabilitySchedule,
+  isRealPhoneValue,
+  normalizeAvailabilitySchedule,
+  normalizeSocialLinks,
+  parseStringArray,
+  sanitizeExternalUrl,
+} from '../../utils/profileHelpers';
 import {
   LISTING_STATUS_CONFIG,
   getListingLifecycleStatus,
@@ -12,6 +21,9 @@ import { TrustBadge } from '../Trust/TrustBadge';
 import { TrustVerificationModal } from '../Trust/TrustVerificationModal';
 import { AccountBillingPortal } from './AccountBillingPortal';
 import { PaymentReminderBanner } from './PaymentReminderBanner';
+import { AvatarMedia } from '../Profile/AvatarMedia';
+import { ImageFileField } from '../Profile/ImageFileField';
+import { AvailabilityScheduleEditor } from '../Profile/AvailabilityScheduleEditor';
 import {
   Building2,
   Users,
@@ -93,6 +105,8 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
     deleteAgencyCollaborator,
     agencyTransactions,
     createAgencyTransaction,
+    agencies,
+    saveAgencyProfile,
     cdfExchangeRate,
     subscriptionPlans,
     requestConfirm,
@@ -107,23 +121,73 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
     }
   }, [forcedSection]);
 
-  // 1. Profil de l'agence
-  const [agencyName, setAgencyName] = useState(user?.agencyName || 'Congo Luxury Homes SARL');
-  const [agencyAddress, setAgencyAddress] = useState('Boulevard du 30 Juin, Gombe, Kinshasa, RDC');
-  const [agencyPhone, setAgencyPhone] = useState(user?.phone || '+243 81 000 0001');
-  const [agencyWhatsapp, setAgencyWhatsapp] = useState(user?.whatsapp || user?.phone || '+243 81 000 0001');
-  const [agencyEmail, setAgencyEmail] = useState(user?.email || 'contact@congoluxuryhomes.cd');
-  const [agencyRccm, setAgencyRccm] = useState(user?.rccmOrNif || 'CD/KIN/RCCM/20-B-04921');
-  const [agencyNif, setAgencyNif] = useState('A1209384Z');
-  const [agencyBio, setAgencyBio] = useState('Agence immobilière de référence à Kinshasa spécialisée dans les résidences diplomatiques, appartements haut standing et transactions commerciales à Gombe, Ngaliema et Limete.');
+  const currentAgencyId = user?.agencyId || user?.id || '';
+  const matchingAgency = agencies.find(
+    (ag) => ag.id === currentAgencyId || (ag as any).userId === user?.id
+  );
+
+  // 1. Profil de l'agence (champs vides par défaut, aucune donnée de démonstration)
+  const [agencyName, setAgencyName] = useState('');
+  const [agencyLogo, setAgencyLogo] = useState('');
+  const [agencyCoverImage, setAgencyCoverImage] = useState('');
+  const [agencyAddress, setAgencyAddress] = useState('');
+  const [agencyCommunes, setAgencyCommunes] = useState<string[]>([]);
+  const [agencyPhone, setAgencyPhone] = useState('');
+  const [agencyWhatsapp, setAgencyWhatsapp] = useState('');
+  const [agencyEmail, setAgencyEmail] = useState('');
+  const [agencyRccm, setAgencyRccm] = useState('');
+  const [agencyNif, setAgencyNif] = useState('');
+  const [agencyWebsite, setAgencyWebsite] = useState('');
+  const [agencySocialLinks, setAgencySocialLinks] = useState<SocialLinks>({});
+  const [agencyBio, setAgencyBio] = useState('');
+  const [agencyOpeningHours, setAgencyOpeningHours] = useState<AvailabilitySchedule>(() =>
+    createEmptyAvailabilitySchedule()
+  );
+  const [isSavingAgencyProfile, setIsSavingAgencyProfile] = useState(false);
   const [agencyProfileSuccess, setAgencyProfileSuccess] = useState<string | null>(null);
+  const [agencyProfileError, setAgencyProfileError] = useState<string | null>(null);
   const [isTrustModalOpen, setIsTrustModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!user && !matchingAgency) return;
+    setAgencyName(matchingAgency?.name || user?.agencyName || '');
+    setAgencyLogo(matchingAgency?.logo || user?.avatar || '');
+    setAgencyCoverImage(matchingAgency?.coverImage || '');
+    setAgencyAddress(matchingAgency?.address || user?.address || '');
+    const initialCommunes = parseStringArray(matchingAgency?.communes);
+    if (initialCommunes.length === 0 && matchingAgency?.commune) {
+      initialCommunes.push(matchingAgency.commune);
+    }
+    setAgencyCommunes(initialCommunes);
+    setAgencyPhone(
+      isRealPhoneValue(matchingAgency?.phone)
+        ? String(matchingAgency?.phone)
+        : isRealPhoneValue(user?.phone)
+        ? String(user?.phone)
+        : ''
+    );
+    setAgencyWhatsapp(
+      isRealPhoneValue(matchingAgency?.whatsapp)
+        ? String(matchingAgency?.whatsapp)
+        : isRealPhoneValue(user?.whatsapp)
+        ? String(user?.whatsapp)
+        : ''
+    );
+    const rawEmail = matchingAgency?.email || user?.email || '';
+    setAgencyEmail(rawEmail.toLowerCase().endsWith('@phone.kinimmo.cd') ? '' : rawEmail);
+    setAgencyRccm(matchingAgency?.rccm || user?.rccmOrNif || '');
+    setAgencyNif(matchingAgency?.nif || '');
+    setAgencyWebsite(matchingAgency?.website || user?.website || '');
+    setAgencySocialLinks(normalizeSocialLinks(matchingAgency?.socialLinks));
+    setAgencyBio(matchingAgency?.description || '');
+    setAgencyOpeningHours(normalizeAvailabilitySchedule(matchingAgency?.openingHours));
+  }, [user, matchingAgency]);
 
   // 2. Invitation Collaborateur Modal
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
-  const [invitePhone, setInvitePhone] = useState('+243 ');
+  const [invitePhone, setInvitePhone] = useState('');
   const [inviteRole, setInviteRole] = useState<AgencyRole>('agency_agent');
   const [invitePermissions, setInvitePermissions] = useState({
     canEditAllProperties: false,
@@ -148,7 +212,7 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
   const [txPropertyId, setTxPropertyId] = useState('');
   const [txAgentId, setTxAgentId] = useState('');
   const [txClientName, setTxClientName] = useState('');
-  const [txClientContact, setTxClientContact] = useState('+243 ');
+  const [txClientContact, setTxClientContact] = useState('');
   const [txType, setTxType] = useState<'sale' | 'rent'>('sale');
   const [txAmount, setTxAmount] = useState<number>(50000);
   const [txCommissionRate, setTxCommissionRate] = useState<number>(5);
@@ -160,7 +224,6 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
   const [trustFormSubmitted, setTrustFormSubmitted] = useState(false);
 
   // Filtrer les annonces de l'agence
-  const currentAgencyId = user?.agencyId || (user?.role === 'agency' ? user?.id : 'agency_congo_luxury');
   const currentAgencyName = (user?.agencyName || agencyName).toLowerCase();
 
   const agencyProperties = properties.filter((p) => {
@@ -193,20 +256,66 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
     return new Intl.NumberFormat('fr-CD', { maximumFractionDigits: 0 }).format(cdfVal) + ' FC';
   };
 
+  const handleToggleAgencyCommune = (commune: string) => {
+    setAgencyCommunes((prev) =>
+      prev.includes(commune) ? prev.filter((c) => c !== commune) : [...prev, commune]
+    );
+  };
+
   // Enregistrer le profil agence
-  const handleSaveAgencyProfile = (e: React.FormEvent) => {
+  const handleSaveAgencyProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const updated = {
-      ...user,
-      agencyName,
-      phone: agencyPhone,
-      whatsapp: agencyWhatsapp,
-      rccmOrNif: agencyRccm
-    };
-    setUser(updated);
-    setAgencyProfileSuccess('Profil et coordonnées officielles de l’agence enregistrés avec succès !');
-    setTimeout(() => setAgencyProfileSuccess(null), 4000);
+    setAgencyProfileSuccess(null);
+    setAgencyProfileError(null);
+
+    if (!agencyName.trim()) {
+      setAgencyProfileError('Veuillez saisir le nom de votre agence.');
+      return;
+    }
+
+    const sanitizedWebsite = agencyWebsite.trim() ? sanitizeExternalUrl(agencyWebsite) : '';
+    if (agencyWebsite.trim() && !sanitizedWebsite) {
+      setAgencyProfileError('Adresse du site web invalide. Exemple : https://www.votre-agence.cd');
+      return;
+    }
+
+    const sanitizedSocials = normalizeSocialLinks(agencySocialLinks);
+    const targetAgencyId = matchingAgency?.id || currentAgencyId || user.id;
+
+    setIsSavingAgencyProfile(true);
+    try {
+      const result = await saveAgencyProfile(targetAgencyId, {
+        name: agencyName.trim(),
+        logo: agencyLogo.trim(),
+        coverImage: agencyCoverImage.trim(),
+        address: agencyAddress.trim(),
+        commune: agencyCommunes[0] || '',
+        communes: agencyCommunes,
+        phone: agencyPhone.trim(),
+        whatsapp: agencyWhatsapp.trim(),
+        email: agencyEmail.trim(),
+        rccm: agencyRccm.trim(),
+        nif: agencyNif.trim(),
+        website: sanitizedWebsite,
+        socialLinks: sanitizedSocials,
+        description: agencyBio.trim(),
+        openingHours: agencyOpeningHours,
+      });
+
+      if (result.success) {
+        setAgencyProfileSuccess('Profil et coordonnées de l’agence enregistrés en base de données.');
+        setTimeout(() => setAgencyProfileSuccess(null), 5000);
+      } else {
+        setAgencyProfileError(
+          result.message || 'Impossible d’enregistrer le profil de l’agence.'
+        );
+      }
+    } catch (err: any) {
+      setAgencyProfileError(err?.message || 'Erreur réseau lors de l’enregistrement.');
+    } finally {
+      setIsSavingAgencyProfile(false);
+    }
   };
 
   // Inviter un collaborateur
@@ -238,7 +347,7 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
     setInviteSuccessMsg(`Invitation envoyée avec succès à ${inviteEmail} !`);
     setInviteName('');
     setInviteEmail('');
-    setInvitePhone('+243 ');
+    setInvitePhone('');
     setTimeout(() => {
       setInviteSuccessMsg(null);
       setIsInviteModalOpen(false);
@@ -1002,7 +1111,7 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
                       <tr key={c.id} className="hover:bg-slate-800/40 transition-colors">
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-2.5">
-                            <img src={c.avatar} alt="" className="w-8 h-8 rounded-full object-cover" />
+                            <AvatarMedia src={c.avatar} name={c.name} className="w-8 h-8" textClassName="text-[10px] font-bold" />
                             <div>
                               <span className="font-bold text-white block">{c.name}</span>
                               <span className="text-[11px] text-slate-400">{c.role}</span>
@@ -1067,15 +1176,15 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between p-2 rounded-lg bg-slate-900 border border-slate-800">
                     <span className="text-slate-400">RCCM RDC :</span>
-                    <span className="font-mono font-bold text-white">{agencyRccm}</span>
+                    <span className="font-mono font-bold text-white">{agencyRccm || 'Non renseigné'}</span>
                   </div>
                   <div className="flex justify-between p-2 rounded-lg bg-slate-900 border border-slate-800">
                     <span className="text-slate-400">NIF Fiscal :</span>
-                    <span className="font-mono font-bold text-white">{agencyNif}</span>
+                    <span className="font-mono font-bold text-white">{agencyNif || 'Non renseigné'}</span>
                   </div>
                   <div className="flex justify-between p-2 rounded-lg bg-slate-900 border border-slate-800">
                     <span className="text-slate-400">Siège Social Kinshasa :</span>
-                    <span className="font-semibold text-white">{agencyAddress}</span>
+                    <span className="font-semibold text-white">{agencyAddress || 'Non renseigné'}</span>
                   </div>
                 </div>
               </div>
@@ -1106,111 +1215,271 @@ export const AgencyDashboardView: React.FC<AgencyDashboardViewProps> = ({
       )}
 
       {/* ======================================================== */}
-      {/* 8. GESTION DU PROFIL DE L'AGENCE */}
+      {/* 8. GESTION DU PROFIL DE L'AGENCE (P1 COMPLET)            */}
       {/* ======================================================== */}
       {activeSection === 'profile' && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6">
-          <div>
-            <h3 className="text-lg font-black text-white flex items-center gap-2">
-              <Building2 className="w-5 h-5 text-indigo-400" />
-              Informations Officielles de l'Agence
+        <div className="bg-white border border-slate-200 text-slate-900 rounded-2xl p-5 sm:p-6 space-y-6 shadow-xs">
+          <div className="pb-4 border-b border-slate-100">
+            <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-[#1D4ED8]" />
+              <span>Profil & Vitrine de l’agence</span>
             </h3>
-            <p className="text-xs text-slate-400">
-              Ces informations apparaissent sur la vitrine publique de votre agence et sur les fiches de vos annonces à Kinshasa.
+            <p className="text-xs text-slate-500 mt-0.5">
+              Ces informations apparaissent sur votre page agence publique dans l’annuaire et sur vos annonces à Kinshasa.
             </p>
           </div>
 
           {agencyProfileSuccess && (
-            <div className="p-4 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" />
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{agencyProfileSuccess}</span>
             </div>
           )}
 
-          <form onSubmit={handleSaveAgencyProfile} className="space-y-4">
+          {agencyProfileError && (
+            <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{agencyProfileError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSaveAgencyProfile} className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <ImageFileField
+                label="Logo officiel de l’agence"
+                helperText="Format carré ou horizontal recommandé."
+                value={agencyLogo}
+                onChange={setAgencyLogo}
+                name={agencyName || user?.agencyName || user?.name}
+                variant="logo"
+              />
+              <ImageFileField
+                label="Image de couverture"
+                helperText="Bannière affichée en haut de votre page agence."
+                value={agencyCoverImage}
+                onChange={setAgencyCoverImage}
+                name={agencyName}
+                variant="cover"
+                maxDimension={1200}
+              />
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Raison Sociale de l'Agence</label>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Nom / Raison sociale de l’agence
+                </label>
                 <input
                   type="text"
                   required
                   value={agencyName}
                   onChange={(e) => setAgencyName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-indigo-500"
+                  placeholder="Ex : Cabinet Immobilier du Fleuve SARL"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#1D4ED8]"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Adresse Siège à Kinshasa</label>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Adresse complète du siège
+                </label>
                 <input
                   type="text"
-                  required
                   value={agencyAddress}
                   onChange={(e) => setAgencyAddress(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-indigo-500"
+                  placeholder="Ex : 14 Avenue des Aviateurs, Gombe, Kinshasa"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#1D4ED8]"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Téléphone Direct</label>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Téléphone du standard
+                </label>
                 <input
-                  type="text"
-                  required
+                  type="tel"
                   value={agencyPhone}
                   onChange={(e) => setAgencyPhone(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-indigo-500"
+                  placeholder="Ex : +243 81 234 56 78"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#1D4ED8] tabular-nums"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Numéro WhatsApp Professionnel</label>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Numéro WhatsApp professionnel
+                </label>
                 <input
-                  type="text"
-                  required
+                  type="tel"
                   value={agencyWhatsapp}
                   onChange={(e) => setAgencyWhatsapp(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-indigo-500"
+                  placeholder="Ex : +243 99 123 45 67"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-emerald-600 tabular-nums"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Numéro RCCM RDC</label>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  E-mail professionnel
+                </label>
+                <input
+                  type="email"
+                  value={agencyEmail}
+                  onChange={(e) => setAgencyEmail(e.target.value)}
+                  placeholder="Ex : contact@votre-agence.cd"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#1D4ED8]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Site web officiel
+                </label>
+                <input
+                  type="url"
+                  value={agencyWebsite}
+                  onChange={(e) => setAgencyWebsite(e.target.value)}
+                  placeholder="https://www.votre-agence.cd"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#1D4ED8]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Numéro RCCM
+                </label>
                 <input
                   type="text"
-                  required
                   value={agencyRccm}
                   onChange={(e) => setAgencyRccm(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-indigo-500"
+                  placeholder="Ex : CD/KIN/RCCM/..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm font-mono focus:outline-none focus:border-[#1D4ED8]"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Numéro NIF Fiscal</label>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Numéro NIF
+                </label>
                 <input
                   type="text"
                   value={agencyNif}
                   onChange={(e) => setAgencyNif(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-indigo-500"
+                  placeholder="Ex : A1234567B"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm font-mono focus:outline-none focus:border-[#1D4ED8]"
                 />
               </div>
             </div>
 
+            {/* Communes desservies */}
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-bold text-slate-800">
+                  Communes desservies à Kinshasa ({agencyCommunes.length} sélectionnée{agencyCommunes.length > 1 ? 's' : ''})
+                </label>
+                {agencyCommunes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAgencyCommunes([])}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Tout effacer
+                  </button>
+                )}
+              </div>
+              <div className="max-h-44 overflow-y-auto p-3 rounded-xl border border-slate-200 bg-slate-50 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {KINSHASA_COMMUNES_LIST.map((commune) => {
+                  const checked = agencyCommunes.includes(commune);
+                  return (
+                    <label
+                      key={commune}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-[#1D4ED8] text-white font-bold'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleAgencyCommune(commune)}
+                        className="sr-only"
+                      />
+                      <span className="truncate">{commune}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Réseaux sociaux */}
+            <div className="space-y-3 pt-2 border-t border-slate-100">
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900">Réseaux sociaux</h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Renseignez uniquement les réseaux actifs de votre agence (liens complets https://).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {[
+                  { key: 'facebook' as const, label: 'Facebook', placeholder: 'https://facebook.com/...' },
+                  { key: 'instagram' as const, label: 'Instagram', placeholder: 'https://instagram.com/...' },
+                  { key: 'linkedin' as const, label: 'LinkedIn', placeholder: 'https://linkedin.com/company/...' },
+                  { key: 'tiktok' as const, label: 'TikTok', placeholder: 'https://tiktok.com/@...' },
+                  { key: 'x' as const, label: 'X / Twitter', placeholder: 'https://x.com/...' },
+                ].map((net) => (
+                  <div key={net.key}>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {net.label}
+                    </label>
+                    <input
+                      type="url"
+                      value={agencySocialLinks[net.key] || ''}
+                      onChange={(e) =>
+                        setAgencySocialLinks((prev) => ({
+                          ...prev,
+                          [net.key]: e.target.value,
+                        }))
+                      }
+                      placeholder={net.placeholder}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8]"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Description */}
             <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Biographie / Présentation de l'Agence</label>
+              <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                Description & présentation de l’agence
+              </label>
               <textarea
                 rows={4}
                 value={agencyBio}
                 onChange={(e) => setAgencyBio(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-indigo-500"
+                placeholder="Présentez l’historique, les expertises et les engagements de votre cabinet à Kinshasa..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+
+            {/* Horaires d'ouverture */}
+            <div className="pt-2 border-t border-slate-100">
+              <AvailabilityScheduleEditor
+                value={agencyOpeningHours}
+                onChange={setAgencyOpeningHours}
+                title="Horaires d’ouverture de l’agence"
+                helperText="Affichés sur votre page agence publique (heure locale de Kinshasa)."
               />
             </div>
 
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
-                className="px-6 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-black text-xs shadow-lg shadow-indigo-500/20"
+                disabled={isSavingAgencyProfile}
+                className="px-6 py-3 rounded-xl bg-[#1D4ED8] hover:bg-[#0B3EA8] text-white font-bold text-xs shadow-xs cursor-pointer disabled:opacity-50"
               >
-                Enregistrer les Modifications
+                {isSavingAgencyProfile ? 'Enregistrement...' : 'Enregistrer le profil agence'}
               </button>
             </div>
           </form>

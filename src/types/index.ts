@@ -143,6 +143,12 @@ export interface Property {
   agentAvatar?: string;
   agentVerified?: boolean;
   agentCreatedAt?: string;
+  agentLastActiveAt?: string;
+  agentAvailabilitySchedule?: AvailabilitySchedule;
+  advertiserRole?: UserRole;
+  isIndividualSeller?: boolean;
+  canContactWhatsapp?: boolean;
+  whatsappRedirectUrl?: string;
   assignedAgentId?: string;
   assignedAgentName?: string;
   contactEmail?: string;
@@ -212,6 +218,41 @@ export interface VerificationDocument {
 
 export type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'rejected';
 
+export type WeekdayKey =
+  | 'monday'
+  | 'tuesday'
+  | 'wednesday'
+  | 'thursday'
+  | 'friday'
+  | 'saturday'
+  | 'sunday';
+
+export interface WeeklyScheduleDay {
+  enabled: boolean;
+  start: string; // HH:mm
+  end: string;   // HH:mm
+}
+
+export type AvailabilitySchedule = Partial<Record<WeekdayKey, WeeklyScheduleDay>>;
+
+export interface NotificationPreferences {
+  configured?: boolean;
+  emailAlerts?: boolean;
+  whatsappAlerts?: boolean;
+  inAppAlerts?: boolean;
+  instantAlerts?: boolean;
+  dailyDigest?: boolean;
+  favoriteUpdates?: boolean;
+}
+
+export interface SocialLinks {
+  facebook?: string;
+  instagram?: string;
+  linkedin?: string;
+  tiktok?: string;
+  x?: string;
+}
+
 export interface Agent {
   id: string;
   userId?: string;
@@ -221,6 +262,8 @@ export interface Agent {
   phone: string;
   whatsapp?: string;
   avatar: string;
+  preferredCommune?: string;
+  notificationPreferences?: NotificationPreferences;
   agencyId?: string;
   agencyName?: string;
   agencyLogo?: string;
@@ -229,7 +272,12 @@ export interface Agent {
   listingsCount: number;
   bio: string;
   specialties: string[];
+  operatingCommunes?: string[];
   languages: string[];
+  experienceYears?: number | null;
+  professionalCardNumber?: string;
+  availabilitySchedule?: AvailabilitySchedule;
+  lastActiveAt?: string;
   isVerified?: boolean;
   verificationStatus?: VerificationStatus;
   verificationDocuments?: VerificationDocument[];
@@ -253,13 +301,17 @@ export interface Agency {
   id: string;
   name: string;
   logo: string;
+  coverImage?: string;
   address: string;
   city: string;
   commune?: string;
+  communes?: string[];
   phone: string;
   whatsapp?: string;
   email: string;
   website: string;
+  socialLinks?: SocialLinks;
+  openingHours?: AvailabilitySchedule;
   managerName?: string;
   rccm?: string;
   idNat?: string;
@@ -380,6 +432,19 @@ export interface User {
   trust_expires_at?: string;
   createdAt?: string;
   lastLoginLocation?: string;
+  lastActiveAt?: string;
+  preferredCommune?: string;
+  notificationPreferences?: NotificationPreferences;
+  title?: string;
+  bio?: string;
+  specialties?: string[];
+  operatingCommunes?: string[];
+  languages?: string[];
+  experienceYears?: number | null;
+  professionalCardNumber?: string;
+  availabilitySchedule?: AvailabilitySchedule;
+  address?: string;
+  website?: string;
   password?: string;
   accessPin?: string;
   agencyRole?: AgencyRole;

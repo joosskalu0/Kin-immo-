@@ -3340,6 +3340,16 @@ function mapMysqlRowToAccountRecord(row) {
     emailVerifiedAt: row.email_verified_at ? new Date(row.email_verified_at).toISOString() : cleanEmail ? createdAt : void 0,
     phoneVerified: row.phone_verified !== void 0 ? Boolean(row.phone_verified) : void 0,
     kinshasaBadgeVerified: Boolean(row.kinshasa_badge_verified),
+    preferredCommune: row.preferred_commune ? String(row.preferred_commune) : void 0,
+    notificationPreferences: (() => {
+      if (!row.notification_preferences) return void 0;
+      try {
+        return typeof row.notification_preferences === "string" ? JSON.parse(row.notification_preferences) : row.notification_preferences;
+      } catch {
+        return void 0;
+      }
+    })(),
+    lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : void 0,
     createdAt
   };
 }
@@ -3468,9 +3478,9 @@ async function insertMysqlUser(record) {
           record.id,
           record.name,
           emailVal,
-          record.phone || "",
-          record.whatsapp || record.phone || "",
-          "Courtier Immobilier Kinshasa"
+          record.phone || null,
+          record.whatsapp || record.phone || null,
+          ""
         ]
       );
     } else if (record.role === "agency") {
@@ -3482,8 +3492,8 @@ async function insertMysqlUser(record) {
           agencyId,
           record.agencyName || record.name,
           emailVal,
-          record.phone || "",
-          record.whatsapp || record.phone || "",
+          record.phone || null,
+          record.whatsapp || record.phone || null,
           record.id
         ]
       );
@@ -3508,28 +3518,198 @@ async function updateMysqlUserProfile(id, updates) {
   const pool = getMysqlPool();
   if (!pool || !id) return;
   try {
-    await pool.execute(
-      `UPDATE users
-       SET name = COALESCE(?, name),
-           phone = COALESCE(?, phone),
-           whatsapp = COALESCE(?, whatsapp),
-           avatar = COALESCE(?, avatar),
-           rccm_or_nif = COALESCE(?, rccm_or_nif),
-           agency_name = COALESCE(?, agency_name),
-           updated_at = NOW()
-       WHERE id = ?`,
-      [
-        updates.name ?? null,
-        updates.phone ?? null,
-        updates.whatsapp ?? null,
-        updates.avatar ?? null,
-        updates.rccmOrNif ?? null,
-        updates.agencyName ?? null,
-        id
-      ]
-    );
+    const sets = ["updated_at = NOW()", "last_active_at = NOW()"];
+    const params = [];
+    if (updates.name !== void 0) {
+      sets.push("name = ?");
+      params.push(updates.name || null);
+    }
+    if (updates.phone !== void 0) {
+      sets.push("phone = ?");
+      params.push(updates.phone || null);
+    }
+    if (updates.whatsapp !== void 0) {
+      sets.push("whatsapp = ?");
+      params.push(updates.whatsapp || null);
+    }
+    if (updates.avatar !== void 0) {
+      sets.push("avatar = ?");
+      params.push(updates.avatar || null);
+    }
+    if (updates.rccmOrNif !== void 0) {
+      sets.push("rccm_or_nif = ?");
+      params.push(updates.rccmOrNif || null);
+    }
+    if (updates.agencyId !== void 0) {
+      sets.push("agency_id = ?");
+      params.push(updates.agencyId || null);
+    }
+    if (updates.agencyName !== void 0) {
+      sets.push("agency_name = ?");
+      params.push(updates.agencyName || null);
+    }
+    if (updates.preferredCommune !== void 0) {
+      sets.push("preferred_commune = ?");
+      params.push(updates.preferredCommune || null);
+    }
+    if (updates.notificationPreferences !== void 0) {
+      sets.push("notification_preferences = ?");
+      params.push(updates.notificationPreferences ? JSON.stringify(updates.notificationPreferences) : null);
+    }
+    params.push(id);
+    await pool.execute(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`, params);
   } catch (err) {
     console.warn("[MySQL Auth Bridge] Mise \xE0 jour profil MySQL \xE9chou\xE9e:", err?.message || err);
+  }
+}
+async function touchMysqlUserActivity(id) {
+  const pool = getMysqlPool();
+  if (!pool || !id) return;
+  try {
+    await pool.execute("UPDATE users SET last_active_at = NOW() WHERE id = ?", [id]);
+    await pool.execute("UPDATE agents SET last_active_at = NOW() WHERE user_id = ?", [id]);
+  } catch {
+  }
+}
+async function updateMysqlAgentProfile(userId, updates) {
+  const pool = getMysqlPool();
+  if (!pool || !userId) return;
+  try {
+    const [existing] = await pool.execute(
+      "SELECT id FROM agents WHERE user_id = ? LIMIT 1",
+      [userId]
+    );
+    if (!existing || existing.length === 0) {
+      await pool.execute(
+        `INSERT INTO agents (
+          id, user_id, name, title, email, phone, whatsapp, avatar,
+          agency_id, agency_name, bio, specialties, operating_communes,
+          languages, experience_years, professional_card_number,
+          availability_schedule, last_active_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [
+          `agent_${Date.now()}`,
+          userId,
+          updates.name || "",
+          updates.title || "",
+          updates.email || null,
+          updates.phone || null,
+          updates.whatsapp || null,
+          updates.avatar || null,
+          updates.agencyId || null,
+          updates.agencyName || null,
+          updates.bio || null,
+          updates.specialties ? JSON.stringify(updates.specialties) : null,
+          updates.operatingCommunes ? JSON.stringify(updates.operatingCommunes) : null,
+          updates.languages ? JSON.stringify(updates.languages) : null,
+          updates.experienceYears ?? null,
+          updates.professionalCardNumber || null,
+          updates.availabilitySchedule ? JSON.stringify(updates.availabilitySchedule) : null
+        ]
+      );
+      return;
+    }
+    const sets = ["updated_at = NOW()", "last_active_at = NOW()"];
+    const params = [];
+    const mapFields = [
+      ["name", "name", (v) => v || null],
+      ["title", "title", (v) => v || ""],
+      ["email", "email", (v) => v || null],
+      ["phone", "phone", (v) => v || null],
+      ["whatsapp", "whatsapp", (v) => v || null],
+      ["avatar", "avatar", (v) => v || null],
+      ["agencyId", "agency_id", (v) => v || null],
+      ["agencyName", "agency_name", (v) => v || null],
+      ["bio", "bio", (v) => v || null],
+      ["specialties", "specialties", (v) => v ? JSON.stringify(v) : null],
+      ["operatingCommunes", "operating_communes", (v) => v ? JSON.stringify(v) : null],
+      ["languages", "languages", (v) => v ? JSON.stringify(v) : null],
+      ["experienceYears", "experience_years", (v) => v === null || v === void 0 ? null : Number(v)],
+      ["professionalCardNumber", "professional_card_number", (v) => v || null],
+      ["availabilitySchedule", "availability_schedule", (v) => v ? JSON.stringify(v) : null]
+    ];
+    for (const [key, col, fmt] of mapFields) {
+      if (updates[key] !== void 0) {
+        sets.push(`${col} = ?`);
+        params.push(fmt(updates[key]));
+      }
+    }
+    params.push(userId);
+    await pool.execute(`UPDATE agents SET ${sets.join(", ")} WHERE user_id = ?`, params);
+  } catch (err) {
+    console.warn("[MySQL Auth Bridge] Mise \xE0 jour agent MySQL \xE9chou\xE9e:", err?.message || err);
+  }
+}
+async function updateMysqlAgencyProfile(agencyId, ownerUserId, updates) {
+  const pool = getMysqlPool();
+  if (!pool || !agencyId) return;
+  try {
+    const [existing] = await pool.execute(
+      "SELECT id FROM agencies WHERE id = ? LIMIT 1",
+      [agencyId]
+    );
+    const communesList = Array.isArray(updates.communes) ? updates.communes : [];
+    const primaryCommune = updates.commune || communesList[0] || null;
+    if (!existing || existing.length === 0) {
+      await pool.execute(
+        `INSERT INTO agencies (
+          id, name, logo, cover_image, address, city, commune, communes,
+          phone, whatsapp, email, website, social_links, opening_hours,
+          manager_name, rccm, nif, description, owner_user_id
+        ) VALUES (?, ?, ?, ?, ?, 'Kinshasa', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          agencyId,
+          updates.name || "",
+          updates.logo || null,
+          updates.coverImage || null,
+          updates.address || null,
+          primaryCommune,
+          communesList.length > 0 ? JSON.stringify(communesList) : null,
+          updates.phone || null,
+          updates.whatsapp || null,
+          updates.email || null,
+          updates.website || null,
+          updates.socialLinks ? JSON.stringify(updates.socialLinks) : null,
+          updates.openingHours ? JSON.stringify(updates.openingHours) : null,
+          updates.managerName || null,
+          updates.rccm || null,
+          updates.nif || null,
+          updates.description || null,
+          ownerUserId || null
+        ]
+      );
+      return;
+    }
+    const sets = ["updated_at = NOW()"];
+    const params = [];
+    const mapFields = [
+      ["name", "name", (v) => v || ""],
+      ["logo", "logo", (v) => v || null],
+      ["coverImage", "cover_image", (v) => v || null],
+      ["address", "address", (v) => v || null],
+      ["commune", "commune", (v) => v || null],
+      ["communes", "communes", (v) => v ? JSON.stringify(v) : null],
+      ["phone", "phone", (v) => v || null],
+      ["whatsapp", "whatsapp", (v) => v || null],
+      ["email", "email", (v) => v || null],
+      ["website", "website", (v) => v || null],
+      ["socialLinks", "social_links", (v) => v ? JSON.stringify(v) : null],
+      ["openingHours", "opening_hours", (v) => v ? JSON.stringify(v) : null],
+      ["managerName", "manager_name", (v) => v || null],
+      ["rccm", "rccm", (v) => v || null],
+      ["nif", "nif", (v) => v || null],
+      ["description", "description", (v) => v || null]
+    ];
+    for (const [key, col, fmt] of mapFields) {
+      if (updates[key] !== void 0) {
+        sets.push(`${col} = ?`);
+        params.push(fmt(updates[key]));
+      }
+    }
+    params.push(agencyId);
+    await pool.execute(`UPDATE agencies SET ${sets.join(", ")} WHERE id = ?`, params);
+  } catch (err) {
+    console.warn("[MySQL Auth Bridge] Mise \xE0 jour agence MySQL \xE9chou\xE9e:", err?.message || err);
   }
 }
 async function updateMysqlUserEmail(id, email) {
@@ -3543,6 +3723,139 @@ async function updateMysqlUserEmail(id, email) {
   } catch (err) {
     console.warn("[MySQL Auth Bridge] Mise \xE0 jour e-mail MySQL \xE9chou\xE9e:", err?.message || err);
   }
+}
+
+// src/utils/profileHelpers.ts
+var AGENT_ACTIVE_WINDOW_MS = 30 * 60 * 1e3;
+var WEEKDAYS = [
+  { key: "monday", label: "Lundi", shortLabel: "Lun" },
+  { key: "tuesday", label: "Mardi", shortLabel: "Mar" },
+  { key: "wednesday", label: "Mercredi", shortLabel: "Mer" },
+  { key: "thursday", label: "Jeudi", shortLabel: "Jeu" },
+  { key: "friday", label: "Vendredi", shortLabel: "Ven" },
+  { key: "saturday", label: "Samedi", shortLabel: "Sam" },
+  { key: "sunday", label: "Dimanche", shortLabel: "Dim" }
+];
+function sanitizeExternalUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+function createEmptyAvailabilitySchedule() {
+  const out = {};
+  for (const day of WEEKDAYS) {
+    out[day.key] = { enabled: false, start: "", end: "" };
+  }
+  return out;
+}
+function isValidTimeHHMM(val) {
+  return typeof val === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(val.trim());
+}
+function normalizeAvailabilitySchedule(raw) {
+  let obj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return createEmptyAvailabilitySchedule();
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return createEmptyAvailabilitySchedule();
+    }
+  }
+  const result = createEmptyAvailabilitySchedule();
+  if (!obj || typeof obj !== "object") return result;
+  for (const day of WEEKDAYS) {
+    const entry = obj[day.key];
+    if (entry && typeof entry === "object") {
+      const start = isValidTimeHHMM(entry.start) ? entry.start.trim() : "";
+      const end = isValidTimeHHMM(entry.end) ? entry.end.trim() : "";
+      const enabled = Boolean(entry.enabled && start && end);
+      result[day.key] = {
+        enabled,
+        start,
+        end
+      };
+    }
+  }
+  return result;
+}
+function normalizeNotificationPreferences(raw) {
+  let obj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return void 0;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return void 0;
+    }
+  }
+  if (!obj || typeof obj !== "object") return void 0;
+  return {
+    configured: obj.configured !== false,
+    emailAlerts: Boolean(obj.emailAlerts),
+    whatsappAlerts: Boolean(obj.whatsappAlerts),
+    inAppAlerts: obj.inAppAlerts !== false,
+    instantAlerts: Boolean(obj.instantAlerts),
+    dailyDigest: Boolean(obj.dailyDigest),
+    favoriteUpdates: obj.favoriteUpdates !== false
+  };
+}
+function normalizeSocialLinks(raw) {
+  let obj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== "object") return {};
+  const keys = ["facebook", "instagram", "linkedin", "tiktok", "x"];
+  const out = {};
+  for (const k of keys) {
+    if (typeof obj[k] === "string" && obj[k].trim()) {
+      const safe = sanitizeExternalUrl(obj[k]);
+      if (safe) out[k] = safe;
+    }
+  }
+  return out;
+}
+function parseStringArray(raw) {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(
+        raw.map((item) => String(item || "").trim()).filter(Boolean)
+      )
+    );
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return parseStringArray(parsed);
+      } catch {
+      }
+    }
+    return Array.from(
+      new Set(
+        trimmed.split(",").map((s) => s.trim()).filter(Boolean)
+      )
+    );
+  }
+  return [];
 }
 
 // server.ts
@@ -4575,7 +4888,14 @@ function pickFirstNonEmptyServer(...values) {
   }
   return void 0;
 }
-function enrichPropertyPublisherFields(prop) {
+function buildWhatsappRedirectTarget(rawPhoneOrWhatsapp, title, commune) {
+  const digits = String(rawPhoneOrWhatsapp || "").replace(/\D/g, "");
+  if (digits.length < 8) return null;
+  const normalizedDigits = digits.startsWith("0") && digits.length === 10 ? `243${digits.slice(1)}` : digits;
+  const message = `Bonjour, je suis int\xE9ress\xE9 par le bien "${title || "Annonce"}" (${commune || "Kinshasa"}) vu sur Kinimmo.`;
+  return `https://wa.me/${normalizedDigits}?text=${encodeURIComponent(message)}`;
+}
+function enrichPropertyPublisherFields(prop, authUser = null) {
   const matchedUser = inMemoryUsers.find(
     (u) => prop.userId && u.id === prop.userId || prop.agentId && (u.id === prop.agentId || u.agentId === prop.agentId) || prop.contactEmail && u.email?.toLowerCase() === String(prop.contactEmail).toLowerCase()
   );
@@ -4585,6 +4905,12 @@ function enrichPropertyPublisherFields(prop) {
   const matchedAgency = inMemoryAgencies.find(
     (ag) => prop.agencyId && ag.id === prop.agencyId || matchedAgent?.agencyId && ag.id === matchedAgent.agencyId
   );
+  const advertiserRole = String(
+    prop.advertiserRole || matchedUser?.role || (matchedAgency ? "agency" : matchedAgent ? "agent" : "agent")
+  ).trim().toLowerCase();
+  const isIndividualSeller = (advertiserRole === "user" || advertiserRole === "owner") && !prop.agencyId && !matchedAgency;
+  const isOwnerOrAdmin = Boolean(authUser && canManageProperty(authUser, prop));
+  const shouldHidePrivatePhone = isIndividualSeller && !isOwnerOrAdmin;
   const agentName = pickFirstNonEmptyServer(
     prop.agentName,
     matchedUser?.name,
@@ -4593,14 +4919,14 @@ function enrichPropertyPublisherFields(prop) {
     matchedAgency?.name,
     prop.agencyName
   );
-  const agentPhone = pickFirstNonEmptyServer(
+  const rawAgentPhone = pickFirstNonEmptyServer(
     prop.agentPhone,
     matchedUser?.phone,
     matchedAgent?.phone,
     prop.contactPhone,
     matchedAgency?.phone
   );
-  const agentWhatsapp = pickFirstNonEmptyServer(
+  const rawAgentWhatsapp = pickFirstNonEmptyServer(
     prop.agentWhatsapp,
     prop.contactWhatsapp,
     matchedUser?.whatsapp,
@@ -4611,7 +4937,7 @@ function enrichPropertyPublisherFields(prop) {
     matchedAgency?.whatsapp,
     matchedAgency?.phone
   );
-  const agentEmail = pickFirstNonEmptyServer(
+  const rawAgentEmail = pickFirstNonEmptyServer(
     prop.agentEmail,
     matchedUser?.email,
     matchedAgent?.email,
@@ -4624,12 +4950,24 @@ function enrichPropertyPublisherFields(prop) {
     matchedAgent?.avatar,
     matchedAgency?.logo
   );
+  const canContactWhatsapp = Boolean(rawAgentWhatsapp || rawAgentPhone);
+  const agentLastActiveAt = matchedAgent?.lastActiveAt || matchedUser?.lastActiveAt || prop.agentLastActiveAt;
+  const agentAvailabilitySchedule = matchedAgent?.availabilitySchedule || prop.agentAvailabilitySchedule;
+  const {
+    agentPhone: _ap,
+    agentWhatsapp: _aw,
+    agentEmail: _ae,
+    contactPhone: _cp,
+    contactWhatsapp: _cw,
+    contactEmail: _ce,
+    ...restProp
+  } = prop;
   return {
-    ...prop,
+    ...restProp,
     ...agentName ? { agentName } : {},
-    ...agentPhone ? { agentPhone, contactPhone: prop.contactPhone || agentPhone } : {},
-    ...agentWhatsapp ? { agentWhatsapp, contactWhatsapp: prop.contactWhatsapp || agentWhatsapp } : {},
-    ...agentEmail ? { agentEmail, contactEmail: prop.contactEmail || agentEmail } : {},
+    ...!shouldHidePrivatePhone && rawAgentPhone ? { agentPhone: rawAgentPhone, contactPhone: prop.contactPhone || rawAgentPhone } : {},
+    ...!shouldHidePrivatePhone && rawAgentWhatsapp ? { agentWhatsapp: rawAgentWhatsapp, contactWhatsapp: prop.contactWhatsapp || rawAgentWhatsapp } : {},
+    ...!shouldHidePrivatePhone && rawAgentEmail ? { agentEmail: rawAgentEmail, contactEmail: prop.contactEmail || rawAgentEmail } : {},
     ...agentAvatar ? { agentAvatar } : {},
     ...matchedAgency?.name && !prop.agencyName ? { agencyName: matchedAgency.name } : {},
     ...matchedAgency?.logo && !prop.agencyLogo ? { agencyLogo: matchedAgency.logo } : {},
@@ -4637,6 +4975,12 @@ function enrichPropertyPublisherFields(prop) {
     ...matchedAgency?.whatsapp ? { agencyWhatsapp: matchedAgency.whatsapp } : {},
     ...matchedAgency?.email ? { agencyEmail: matchedAgency.email } : {},
     ...matchedUser?.createdAt && !prop.agentCreatedAt ? { agentCreatedAt: matchedUser.createdAt } : {},
+    ...agentLastActiveAt ? { agentLastActiveAt } : {},
+    ...agentAvailabilitySchedule ? { agentAvailabilitySchedule } : {},
+    advertiserRole,
+    isIndividualSeller,
+    canContactWhatsapp,
+    whatsappRedirectUrl: canContactWhatsapp ? `/api/properties/${prop.id}/whatsapp` : void 0,
     agentVerified: Boolean(prop.agentVerified || matchedUser?.isVerified || matchedAgent?.isVerified || matchedAgency?.isVerified)
   };
 }
@@ -4657,7 +5001,7 @@ function sanitizePropertyForViewer(prop, authUser) {
     listingTier: normalized.listingTier === "free" ? "free" : "standard"
   };
   const { privateFields: _pf, ...withoutPrivate } = boostSanitized;
-  const baseProp = enrichPropertyPublisherFields(isOwnerOrAdmin ? boostSanitized : withoutPrivate);
+  const baseProp = enrichPropertyPublisherFields(isOwnerOrAdmin ? boostSanitized : withoutPrivate, authUser);
   if (videoModStatus && videoModStatus !== "approved" && !isOwnerOrAdmin) {
     return {
       ...baseProp,
@@ -5598,6 +5942,51 @@ var handleLogout = (req, res) => {
   clearAuthCookies(req, res);
   return res.json({ success: true, message: "D\xE9connexion effectu\xE9e." });
 };
+var lastActivityTouchMap = /* @__PURE__ */ new Map();
+function touchUserActivity(userId) {
+  if (!userId) return;
+  const nowMs = Date.now();
+  const prevMs = lastActivityTouchMap.get(userId) || 0;
+  const iso = new Date(nowMs).toISOString();
+  const uIdx = inMemoryUsers.findIndex((u) => u.id === userId);
+  if (uIdx !== -1) {
+    inMemoryUsers[uIdx].lastActiveAt = iso;
+  }
+  const aIdx = inMemoryAgents.findIndex((a) => a.id === userId || a.userId === userId);
+  if (aIdx !== -1) {
+    inMemoryAgents[aIdx].lastActiveAt = iso;
+  }
+  if (nowMs - prevMs >= 60 * 1e3) {
+    lastActivityTouchMap.set(userId, nowMs);
+    saveLocalUsers(inMemoryUsers);
+    if (aIdx !== -1) saveLocalAgents(inMemoryAgents);
+    if (isMysqlConfigured()) {
+      touchMysqlUserActivity(userId).catch(() => {
+      });
+    }
+  }
+}
+function buildEnrichedAuthUser(user) {
+  if (user.role === "agent") {
+    const matchedAgent = inMemoryAgents.find((a) => a.id === user.id || a.userId === user.id);
+    if (matchedAgent) {
+      return {
+        ...user,
+        bio: matchedAgent.bio ?? user.bio,
+        specialties: matchedAgent.specialties ?? user.specialties,
+        operatingCommunes: matchedAgent.operatingCommunes ?? user.operatingCommunes,
+        languages: matchedAgent.languages ?? user.languages,
+        experienceYears: matchedAgent.experienceYears ?? user.experienceYears,
+        professionalCardNumber: matchedAgent.professionalCardNumber ?? user.professionalCardNumber,
+        agencyId: matchedAgent.agencyId ?? user.agencyId,
+        agencyName: matchedAgent.agencyName ?? user.agencyName,
+        availabilitySchedule: matchedAgent.availabilitySchedule ?? user.availabilitySchedule,
+        lastActiveAt: matchedAgent.lastActiveAt ?? user.lastActiveAt
+      };
+    }
+  }
+  return user;
+}
 var handleGetMe = async (req, res) => {
   await ensureCookieUserLoadedFromMysql(req);
   const user = getAuthUser(req);
@@ -5608,20 +5997,26 @@ var handleGetMe = async (req, res) => {
       message: "Session non authentifi\xE9e ou jeton expir\xE9."
     });
   }
+  touchUserActivity(user.id);
+  const enriched = buildEnrichedAuthUser({ ...user, lastActiveAt: (/* @__PURE__ */ new Date()).toISOString() });
   return res.json({
     success: true,
-    user,
-    data: { user }
+    user: enriched,
+    data: { user: enriched }
   });
 };
 var handleGetSession = async (req, res) => {
   await ensureCookieUserLoadedFromMysql(req);
   const user = getAuthUser(req);
+  if (user) {
+    touchUserActivity(user.id);
+  }
+  const enriched = user ? buildEnrichedAuthUser({ ...user, lastActiveAt: (/* @__PURE__ */ new Date()).toISOString() }) : null;
   return res.json({
     success: true,
-    authenticated: Boolean(user),
-    user: user || null,
-    data: { authenticated: Boolean(user), user: user || null }
+    authenticated: Boolean(enriched),
+    user: enriched,
+    data: { authenticated: Boolean(enriched), user: enriched }
   });
 };
 var handleVerifyEmail = async (req, res) => {
@@ -5845,33 +6240,68 @@ var handleUpdateProfile = async (req, res) => {
     return res.status(404).json({ success: false, message: "Compte introuvable." });
   }
   const body = req.body || {};
-  const updates = {};
+  const updates = {
+    lastActiveAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
   if (typeof body.name === "string" && body.name.trim().length >= 2) {
     updates.name = body.name.trim();
   }
-  if (typeof body.phone === "string" && body.phone.trim() && body.phone.trim() !== "+243") {
-    const phoneCheck = normalizePhoneRdc(body.phone);
-    if (!phoneCheck.valid) {
-      return res.status(400).json({ success: false, message: phoneCheck.error });
+  if (body.phone !== void 0) {
+    const rawPhone = String(body.phone || "").trim();
+    if (!rawPhone || rawPhone === "+243") {
+      updates.phone = "";
+    } else {
+      const phoneCheck = normalizePhoneRdc(rawPhone);
+      if (!phoneCheck.valid) {
+        return res.status(400).json({ success: false, message: phoneCheck.error });
+      }
+      updates.phone = phoneCheck.normalized;
     }
-    updates.phone = phoneCheck.normalized;
   }
-  if (typeof body.whatsapp === "string" && body.whatsapp.trim() && body.whatsapp.trim() !== "+243") {
-    const waCheck = normalizePhoneRdc(body.whatsapp);
-    if (!waCheck.valid) {
-      return res.status(400).json({ success: false, message: waCheck.error });
+  if (body.whatsapp !== void 0) {
+    const rawWa = String(body.whatsapp || "").trim();
+    if (!rawWa || rawWa === "+243") {
+      updates.whatsapp = "";
+    } else {
+      const waCheck = normalizePhoneRdc(rawWa);
+      if (!waCheck.valid) {
+        return res.status(400).json({ success: false, message: waCheck.error });
+      }
+      updates.whatsapp = waCheck.normalized;
     }
-    updates.whatsapp = waCheck.normalized;
   }
   if (typeof body.agencyName === "string") updates.agencyName = body.agencyName.trim();
   if (typeof body.rccmOrNif === "string") updates.rccmOrNif = body.rccmOrNif.trim();
-  if (typeof body.avatar === "string") updates.avatar = body.avatar;
+  if (body.preferredCommune !== void 0) updates.preferredCommune = String(body.preferredCommune || "").trim();
+  if (body.notificationPreferences !== void 0) {
+    updates.notificationPreferences = normalizeNotificationPreferences(body.notificationPreferences) || void 0;
+  }
+  if (body.avatar !== void 0) {
+    const rawAvatar = String(body.avatar || "").trim();
+    updates.avatar = rawAvatar ? await saveBase64PropertyImage(rawAvatar, `avatar_${user.id}`, 0) : "";
+  }
   inMemoryUsers[idx] = { ...inMemoryUsers[idx], ...updates };
   saveLocalUsers(inMemoryUsers);
+  if (inMemoryUsers[idx].role === "agent") {
+    const agentPatch = {
+      lastActiveAt: updates.lastActiveAt
+    };
+    if (updates.name !== void 0) agentPatch.name = updates.name;
+    if (updates.phone !== void 0) agentPatch.phone = updates.phone;
+    if (updates.whatsapp !== void 0) agentPatch.whatsapp = updates.whatsapp;
+    if (updates.avatar !== void 0) agentPatch.avatar = updates.avatar;
+    if (updates.preferredCommune !== void 0) agentPatch.preferredCommune = updates.preferredCommune;
+    if (updates.notificationPreferences !== void 0) agentPatch.notificationPreferences = updates.notificationPreferences;
+    const aIdx = inMemoryAgents.findIndex((a) => a.id === user.id || a.userId === user.id);
+    if (aIdx !== -1) {
+      inMemoryAgents[aIdx] = { ...inMemoryAgents[aIdx], ...agentPatch };
+      saveLocalAgents(inMemoryAgents);
+    }
+  }
   if (isMysqlConfigured()) {
     await updateMysqlUserProfile(inMemoryUsers[idx].id, updates);
   }
-  const safeUser = sanitizePublicUser(inMemoryUsers[idx]);
+  const safeUser = buildEnrichedAuthUser(sanitizePublicUser(inMemoryUsers[idx]));
   return res.json({ success: true, message: "Profil mis \xE0 jour.", user: safeUser, data: { user: safeUser } });
 };
 var handleChangePassword = async (req, res) => {
@@ -9215,6 +9645,38 @@ app.post("/api/properties/upload-video", (req, res, next) => {
     size: req.file.size
   });
 });
+app.get("/api/properties/:id/whatsapp", (req, res) => {
+  const prop = inMemoryProperties.find((p) => p.id === req.params.id);
+  if (!prop) {
+    return res.status(404).json({ success: false, error: "Propri\xE9t\xE9 introuvable." });
+  }
+  const authUser = getAuthUser(req);
+  const ls = String(prop.listingStatus || "").toUpperCase();
+  const isPublic = prop.published !== false && prop.softHiddenByPlan !== true && prop.fraudStatus !== "suspect" && prop.isSuspended !== true && prop.suspended !== true && ls !== "DRAFT" && ls !== "ARCHIVED" && ls !== "PENDING_REVIEW" && ls !== "SUSPENDED" && ls !== "HIDDEN";
+  if (!isPublic && (!authUser || !canManageProperty(authUser, prop))) {
+    return res.status(404).json({ success: false, error: "Annonce indisponible." });
+  }
+  const matchedUser = inMemoryUsers.find((u) => prop.userId && u.id === prop.userId || prop.agentId && u.id === prop.agentId);
+  const matchedAgent = inMemoryAgents.find((a) => prop.agentId && (a.id === prop.agentId || a.userId === prop.agentId));
+  const matchedAgency = inMemoryAgencies.find((ag) => prop.agencyId && ag.id === prop.agencyId);
+  const rawWa = pickFirstNonEmptyServer(
+    prop.agentWhatsapp,
+    prop.contactWhatsapp,
+    matchedUser?.whatsapp,
+    matchedAgent?.whatsapp,
+    matchedAgency?.whatsapp,
+    prop.agentPhone,
+    prop.contactPhone,
+    matchedUser?.phone,
+    matchedAgent?.phone,
+    matchedAgency?.phone
+  );
+  const targetUrl = buildWhatsappRedirectTarget(rawWa, prop.title, prop.commune);
+  if (!targetUrl) {
+    return res.status(404).json({ success: false, error: "Contact WhatsApp indisponible." });
+  }
+  return res.redirect(302, targetUrl);
+});
 app.get("/api/properties/:id", (req, res) => {
   const prop = inMemoryProperties.find((p) => p.id === req.params.id);
   if (!prop) {
@@ -10670,45 +11132,77 @@ function saveLocalAgents(list) {
 }
 var normalizeAgentRecord = (a) => ({
   ...a,
-  name: a.name || "Agent Immobilier",
-  title: a.title || "Agent Immobilier Agr\xE9\xE9",
-  avatar: a.avatar || "https://images.unsplash.com/photo-1560250097-0b93528c311a?w=300&auto=format&fit=crop&q=80",
-  phone: a.phone || "+243 81 000 0000",
-  whatsapp: a.whatsapp || a.phone || "+243 81 000 0000",
-  bio: a.bio || "Agent immobilier partenaire certifi\xE9 \xE0 Kinshasa.",
-  rating: typeof a.rating === "number" ? a.rating : 5,
-  reviewCount: typeof a.reviewCount === "number" ? a.reviewCount : 1,
-  specialties: Array.isArray(a.specialties) ? a.specialties : ["R\xE9sidentiel", "Commercial", "Conseil Immobilier"],
-  languages: Array.isArray(a.languages) ? a.languages : ["Fran\xE7ais", "Lingala"]
+  name: a.name || "",
+  title: a.title || "",
+  avatar: a.avatar || "",
+  phone: a.phone || "",
+  whatsapp: a.whatsapp || "",
+  email: a.email || "",
+  preferredCommune: a.preferredCommune || "",
+  notificationPreferences: normalizeNotificationPreferences(a.notificationPreferences),
+  bio: a.bio || "",
+  rating: typeof a.rating === "number" ? a.rating : 0,
+  reviewCount: typeof a.reviewCount === "number" ? a.reviewCount : 0,
+  specialties: parseStringArray(a.specialties),
+  operatingCommunes: parseStringArray(a.operatingCommunes),
+  languages: parseStringArray(a.languages),
+  experienceYears: a.experienceYears !== void 0 && a.experienceYears !== null && a.experienceYears !== "" ? Number(a.experienceYears) : void 0,
+  professionalCardNumber: a.professionalCardNumber || "",
+  agencyId: a.agencyId || void 0,
+  agencyName: a.agencyName || "",
+  availabilitySchedule: a.availabilitySchedule ? normalizeAvailabilitySchedule(a.availabilitySchedule) : void 0,
+  lastActiveAt: a.lastActiveAt || void 0
 });
-var normalizeAgencyRecord = (ag) => ({
-  ...ag,
-  name: ag.name || ag.agencyName || "Agence Immobili\xE8re",
-  logo: ag.logo || ag.avatar || "https://images.unsplash.com/photo-1560518883-ce09059eeffa?w=300&auto=format&fit=crop&q=80",
-  address: ag.address || "Kinshasa, RDC",
-  city: ag.city || "Kinshasa",
-  phone: ag.phone || "+243 81 000 00 00",
-  whatsapp: ag.whatsapp || ag.phone || "+243 81 000 00 00",
-  rccm: ag.rccm || ag.rccmOrNif,
-  description: ag.description || "Agence immobili\xE8re partenaire \xE0 Kinshasa.",
-  specialties: Array.isArray(ag.specialties) ? ag.specialties : ["Achat & Vente", "Location", "Conseil"],
-  agentsCount: typeof ag.agentsCount === "number" ? ag.agentsCount : 1
-});
+var normalizeAgencyRecord = (ag) => {
+  const communes = parseStringArray(ag.communes);
+  if (communes.length === 0 && typeof ag.commune === "string" && ag.commune.trim()) {
+    communes.push(ag.commune.trim());
+  }
+  return {
+    ...ag,
+    name: ag.name || ag.agencyName || "",
+    logo: ag.logo || ag.avatar || "",
+    coverImage: ag.coverImage || "",
+    address: ag.address || "",
+    city: ag.city || "Kinshasa",
+    commune: ag.commune || communes[0] || "",
+    communes,
+    phone: ag.phone || "",
+    whatsapp: ag.whatsapp || "",
+    email: ag.email || "",
+    rccm: ag.rccm || ag.rccmOrNif || "",
+    nif: ag.nif || "",
+    website: ag.website || "",
+    socialLinks: normalizeSocialLinks(ag.socialLinks),
+    openingHours: ag.openingHours ? normalizeAvailabilitySchedule(ag.openingHours) : void 0,
+    description: ag.description || "",
+    specialties: parseStringArray(ag.specialties),
+    agentsCount: typeof ag.agentsCount === "number" ? ag.agentsCount : 0
+  };
+};
 var getMergedAgents = () => {
   const byId = /* @__PURE__ */ new Map();
   inMemoryAgents.forEach((a) => byId.set(a.id, normalizeAgentRecord(a)));
   inMemoryUsers.filter((u) => u.role === "agent").forEach((u) => {
-    const { password: _p, ...safe } = u;
+    const { password: _p, passwordHash: _ph, ...safe } = u;
     const existing = byId.get(u.id) || {};
+    const mergedAgencyId = existing.agencyId ?? u.agencyId;
+    const linkedAgency = mergedAgencyId ? inMemoryAgencies.find((ag) => ag.id === mergedAgencyId) : void 0;
     byId.set(u.id, normalizeAgentRecord({
       ...safe,
       ...existing,
       id: u.id,
+      userId: u.id,
       name: existing.name || u.name,
       email: u.email,
-      phone: existing.phone || u.phone,
-      whatsapp: existing.whatsapp || u.whatsapp || u.phone,
-      agencyName: existing.agencyName || u.agencyName,
+      phone: existing.phone !== void 0 ? existing.phone : u.phone,
+      whatsapp: existing.whatsapp !== void 0 ? existing.whatsapp : u.whatsapp,
+      avatar: existing.avatar !== void 0 ? existing.avatar : u.avatar,
+      preferredCommune: existing.preferredCommune ?? u.preferredCommune,
+      notificationPreferences: existing.notificationPreferences ?? u.notificationPreferences,
+      agencyId: mergedAgencyId,
+      agencyName: existing.agencyName || linkedAgency?.name || u.agencyName || "",
+      lastActiveAt: existing.lastActiveAt || u.lastActiveAt,
       isVerified: Boolean(u.isVerified ?? existing.isVerified),
       listingsCount: inMemoryProperties.filter((p) => p.agentId === u.id || p.userId === u.id).length
     }));
@@ -10717,25 +11211,33 @@ var getMergedAgents = () => {
 };
 var getMergedAgencies = () => {
   const byId = /* @__PURE__ */ new Map();
+  const agentsList = getMergedAgents();
   inMemoryAgencies.forEach((ag) => byId.set(ag.id, normalizeAgencyRecord(ag)));
   inMemoryUsers.filter((u) => u.role === "agency").forEach((u) => {
-    const { password: _p, ...safe } = u;
+    const { password: _p, passwordHash: _ph, ...safe } = u;
     const agId = u.agencyId || u.id;
     const existing = byId.get(agId) || {};
+    const attachedAgents = agentsList.filter((a) => a.agencyId === agId);
     byId.set(agId, normalizeAgencyRecord({
       ...safe,
       ...existing,
       id: agId,
       userId: u.id,
       name: existing.name || u.agencyName || u.name,
-      email: existing.email || u.email,
-      phone: existing.phone || u.phone,
-      whatsapp: existing.whatsapp || u.whatsapp || u.phone,
-      rccmOrNif: existing.rccmOrNif || u.rccmOrNif,
+      email: existing.email !== void 0 ? existing.email : u.email,
+      phone: existing.phone !== void 0 ? existing.phone : u.phone,
+      whatsapp: existing.whatsapp !== void 0 ? existing.whatsapp : u.whatsapp,
+      logo: existing.logo !== void 0 ? existing.logo : u.avatar,
+      rccm: existing.rccm || existing.rccmOrNif || u.rccmOrNif || "",
       isVerified: Boolean(u.isVerified ?? existing.isVerified),
+      agentsCount: attachedAgents.length,
       listingsCount: inMemoryProperties.filter((p) => p.agencyId === agId || p.userId === u.id).length
     }));
   });
+  for (const [agId, ag] of byId.entries()) {
+    const attachedCount = agentsList.filter((a) => a.agencyId === agId).length;
+    byId.set(agId, { ...ag, agentsCount: attachedCount });
+  }
   return Array.from(byId.values());
 };
 app.get("/api/agents", (_req, res) => {
@@ -10743,27 +11245,117 @@ app.get("/api/agents", (_req, res) => {
   return res.json({ success: true, count: agents.length, agents });
 });
 app.get("/api/agents/:id", (req, res) => {
-  const agent = getMergedAgents().find((a) => a.id === req.params.id);
+  const agent = getMergedAgents().find((a) => a.id === req.params.id || a.userId === req.params.id);
   if (!agent) return res.status(404).json({ success: false, error: "Agent introuvable." });
   return res.json({ success: true, agent });
 });
-app.put("/api/agents/profile", (req, res) => {
+app.put("/api/agents/profile", async (req, res) => {
+  await ensureCookieUserLoadedFromMysql(req);
   const user = getAuthUser(req);
   if (!user) return res.status(401).json({ success: false, error: "Authentification requise." });
-  const { password: _p, role: _r, isVerified: _v, kinshasaBadgeVerified: _k, id: _id, ...safeBody } = req.body || {};
+  if (user.role !== "agent" && user.role !== "admin") {
+    return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 aux agents." });
+  }
+  const body = req.body || {};
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  let phoneVal;
+  if (body.phone !== void 0) {
+    const raw = String(body.phone || "").trim();
+    if (!raw || raw === "+243") {
+      phoneVal = "";
+    } else {
+      const check = normalizePhoneRdc(raw);
+      if (!check.valid) return res.status(400).json({ success: false, error: check.error });
+      phoneVal = check.normalized;
+    }
+  }
+  let waVal;
+  if (body.whatsapp !== void 0) {
+    const raw = String(body.whatsapp || "").trim();
+    if (!raw || raw === "+243") {
+      waVal = "";
+    } else {
+      const check = normalizePhoneRdc(raw);
+      if (!check.valid) return res.status(400).json({ success: false, error: check.error });
+      waVal = check.normalized;
+    }
+  }
+  const avatarVal = body.avatar !== void 0 ? body.avatar ? await saveBase64PropertyImage(String(body.avatar), `agent_${user.id}`, 0) : "" : void 0;
+  let resolvedAgencyId = body.agencyId !== void 0 ? String(body.agencyId || "").trim() || void 0 : void 0;
+  let resolvedAgencyName = body.agencyName !== void 0 ? String(body.agencyName || "").trim() : void 0;
+  if (resolvedAgencyId) {
+    const matchedAg = getMergedAgencies().find((ag) => ag.id === resolvedAgencyId);
+    if (matchedAg) {
+      resolvedAgencyName = resolvedAgencyName || matchedAg.name;
+    }
+  }
+  const agentUpdate = {
+    lastActiveAt: nowIso
+  };
+  if (typeof body.name === "string" && body.name.trim().length >= 2) agentUpdate.name = body.name.trim();
+  if (body.title !== void 0) agentUpdate.title = String(body.title || "").trim();
+  if (phoneVal !== void 0) agentUpdate.phone = phoneVal;
+  if (waVal !== void 0) agentUpdate.whatsapp = waVal;
+  if (avatarVal !== void 0) agentUpdate.avatar = avatarVal;
+  if (body.preferredCommune !== void 0) agentUpdate.preferredCommune = String(body.preferredCommune || "").trim();
+  if (body.notificationPreferences !== void 0) {
+    agentUpdate.notificationPreferences = normalizeNotificationPreferences(body.notificationPreferences);
+  }
+  if (body.bio !== void 0) agentUpdate.bio = String(body.bio || "").trim();
+  if (body.specialties !== void 0) agentUpdate.specialties = parseStringArray(body.specialties);
+  if (body.operatingCommunes !== void 0) agentUpdate.operatingCommunes = parseStringArray(body.operatingCommunes);
+  if (body.languages !== void 0) agentUpdate.languages = parseStringArray(body.languages);
+  if (body.experienceYears !== void 0) {
+    const num = body.experienceYears === null || body.experienceYears === "" ? void 0 : Math.max(0, Math.min(70, Number(body.experienceYears)));
+    agentUpdate.experienceYears = Number.isFinite(num) ? num : void 0;
+  }
+  if (body.professionalCardNumber !== void 0) {
+    agentUpdate.professionalCardNumber = String(body.professionalCardNumber || "").trim();
+  }
+  if (body.agencyId !== void 0) agentUpdate.agencyId = resolvedAgencyId;
+  if (resolvedAgencyName !== void 0) agentUpdate.agencyName = resolvedAgencyName;
+  if (body.availabilitySchedule !== void 0) {
+    agentUpdate.availabilitySchedule = normalizeAvailabilitySchedule(body.availabilitySchedule);
+  }
   const uIdx = inMemoryUsers.findIndex((u) => u.id === user.id);
   if (uIdx !== -1) {
-    inMemoryUsers[uIdx] = { ...inMemoryUsers[uIdx], ...safeBody };
+    const userPatch = {
+      lastActiveAt: nowIso
+    };
+    if (agentUpdate.name !== void 0) userPatch.name = agentUpdate.name;
+    if (phoneVal !== void 0) userPatch.phone = phoneVal;
+    if (waVal !== void 0) userPatch.whatsapp = waVal;
+    if (avatarVal !== void 0) userPatch.avatar = avatarVal;
+    if (agentUpdate.preferredCommune !== void 0) userPatch.preferredCommune = agentUpdate.preferredCommune;
+    if (agentUpdate.notificationPreferences !== void 0) userPatch.notificationPreferences = agentUpdate.notificationPreferences;
+    if (body.agencyId !== void 0) userPatch.agencyId = resolvedAgencyId;
+    if (resolvedAgencyName !== void 0) userPatch.agencyName = resolvedAgencyName;
+    inMemoryUsers[uIdx] = { ...inMemoryUsers[uIdx], ...userPatch };
     saveLocalUsers(inMemoryUsers);
   }
-  const aIdx = inMemoryAgents.findIndex((a) => a.id === user.id);
+  const aIdx = inMemoryAgents.findIndex((a) => a.id === user.id || a.userId === user.id);
   if (aIdx !== -1) {
-    inMemoryAgents[aIdx] = { ...inMemoryAgents[aIdx], ...safeBody };
+    inMemoryAgents[aIdx] = { ...inMemoryAgents[aIdx], ...agentUpdate };
   } else {
-    inMemoryAgents.push({ id: user.id, name: user.name, email: user.email, ...safeBody });
+    inMemoryAgents.push({ id: user.id, userId: user.id, name: user.name, email: user.email, ...agentUpdate });
   }
   saveLocalAgents(inMemoryAgents);
-  return res.json({ success: true, message: "Profil agent mis \xE0 jour.", agent: getMergedAgents().find((a) => a.id === user.id) });
+  if (isMysqlConfigured()) {
+    await updateMysqlAgentProfile(user.id, agentUpdate);
+    await updateMysqlUserProfile(user.id, {
+      name: agentUpdate.name,
+      phone: phoneVal,
+      whatsapp: waVal,
+      avatar: avatarVal,
+      preferredCommune: agentUpdate.preferredCommune,
+      notificationPreferences: agentUpdate.notificationPreferences,
+      agencyId: body.agencyId !== void 0 ? resolvedAgencyId || "" : void 0,
+      agencyName: resolvedAgencyName
+    });
+  }
+  const merged = getMergedAgents().find((a) => a.id === user.id);
+  const safeUser = uIdx !== -1 ? buildEnrichedAuthUser(sanitizePublicUser(inMemoryUsers[uIdx])) : void 0;
+  return res.json({ success: true, message: "Profil agent mis \xE0 jour.", agent: merged, user: safeUser });
 });
 app.get("/api/agencies", (_req, res) => {
   const agencies = getMergedAgencies();
@@ -10772,23 +11364,100 @@ app.get("/api/agencies", (_req, res) => {
 app.get("/api/agencies/:id", (req, res) => {
   const agency = getMergedAgencies().find((a) => a.id === req.params.id || a.userId === req.params.id);
   if (!agency) return res.status(404).json({ success: false, error: "Agence introuvable." });
-  return res.json({ success: true, agency });
+  const attachedAgents = getMergedAgents().filter((a) => a.agencyId === agency.id);
+  const attachedProperties = inMemoryProperties.filter((p) => p.agencyId === agency.id && p.published !== false && p.status !== "sold").map((p) => sanitizePropertyForViewer(p, getAuthUser(req)));
+  return res.json({
+    success: true,
+    agency: {
+      ...agency,
+      agentsCount: attachedAgents.length,
+      propertiesCount: attachedProperties.length,
+      agents: attachedAgents,
+      properties: attachedProperties
+    }
+  });
 });
-app.put("/api/agencies/:id", (req, res) => {
+app.put("/api/agencies/:id", async (req, res) => {
+  await ensureCookieUserLoadedFromMysql(req);
   const user = getAuthUser(req);
   if (!user) return res.status(401).json({ success: false, error: "Authentification requise." });
   const { id } = req.params;
   if (user.role !== "admin" && user.id !== id && user.agencyId !== id) {
     return res.status(403).json({ success: false, error: "Acc\xE8s interdit." });
   }
-  const { password: _p, role: _r, isVerified: _v, kinshasaBadgeVerified: _k, ...safeBody } = req.body || {};
+  const body = req.body || {};
+  let phoneVal;
+  if (body.phone !== void 0) {
+    const raw = String(body.phone || "").trim();
+    if (!raw || raw === "+243") {
+      phoneVal = "";
+    } else {
+      const check = normalizePhoneRdc(raw);
+      if (!check.valid) return res.status(400).json({ success: false, error: check.error });
+      phoneVal = check.normalized;
+    }
+  }
+  let waVal;
+  if (body.whatsapp !== void 0) {
+    const raw = String(body.whatsapp || "").trim();
+    if (!raw || raw === "+243") {
+      waVal = "";
+    } else {
+      const check = normalizePhoneRdc(raw);
+      if (!check.valid) return res.status(400).json({ success: false, error: check.error });
+      waVal = check.normalized;
+    }
+  }
+  const logoVal = body.logo !== void 0 ? body.logo ? await saveBase64PropertyImage(String(body.logo), `agency_logo_${id}`, 0) : "" : void 0;
+  const coverVal = body.coverImage !== void 0 ? body.coverImage ? await saveBase64PropertyImage(String(body.coverImage), `agency_cover_${id}`, 0) : "" : void 0;
+  const communesVal = body.communes !== void 0 ? parseStringArray(body.communes) : void 0;
+  const agencyUpdate = {};
+  if (typeof body.name === "string" && body.name.trim().length >= 2) agencyUpdate.name = body.name.trim();
+  if (logoVal !== void 0) agencyUpdate.logo = logoVal;
+  if (coverVal !== void 0) agencyUpdate.coverImage = coverVal;
+  if (body.address !== void 0) agencyUpdate.address = String(body.address || "").trim();
+  if (communesVal !== void 0) {
+    agencyUpdate.communes = communesVal;
+    agencyUpdate.commune = communesVal[0] || String(body.commune || "").trim();
+  } else if (body.commune !== void 0) {
+    agencyUpdate.commune = String(body.commune || "").trim();
+  }
+  if (phoneVal !== void 0) agencyUpdate.phone = phoneVal;
+  if (waVal !== void 0) agencyUpdate.whatsapp = waVal;
+  if (body.email !== void 0) agencyUpdate.email = String(body.email || "").trim().toLowerCase();
+  if (body.rccm !== void 0) agencyUpdate.rccm = String(body.rccm || "").trim();
+  if (body.nif !== void 0) agencyUpdate.nif = String(body.nif || "").trim();
+  if (body.idNat !== void 0) agencyUpdate.idNat = String(body.idNat || "").trim();
+  if (body.website !== void 0) agencyUpdate.website = sanitizeExternalUrl(String(body.website || ""));
+  if (body.socialLinks !== void 0) agencyUpdate.socialLinks = normalizeSocialLinks(body.socialLinks);
+  if (body.description !== void 0) agencyUpdate.description = String(body.description || "").trim();
+  if (body.openingHours !== void 0) agencyUpdate.openingHours = normalizeAvailabilitySchedule(body.openingHours);
+  if (body.managerName !== void 0) agencyUpdate.managerName = String(body.managerName || "").trim();
   const idx = inMemoryAgencies.findIndex((a) => a.id === id);
   if (idx !== -1) {
-    inMemoryAgencies[idx] = { ...inMemoryAgencies[idx], ...safeBody, id };
+    inMemoryAgencies[idx] = { ...inMemoryAgencies[idx], ...agencyUpdate, id };
   } else {
-    inMemoryAgencies.push({ id, ...safeBody });
+    inMemoryAgencies.push({ id, ...agencyUpdate });
   }
   saveLocalAgencies(inMemoryAgencies);
+  const ownerIdx = inMemoryUsers.findIndex((u) => u.id === user.id || u.agencyId === id);
+  if (ownerIdx !== -1) {
+    const ownerPatch = {
+      lastActiveAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    if (agencyUpdate.name !== void 0) ownerPatch.agencyName = agencyUpdate.name;
+    if (phoneVal !== void 0) ownerPatch.phone = phoneVal;
+    if (waVal !== void 0) ownerPatch.whatsapp = waVal;
+    if (logoVal !== void 0) ownerPatch.avatar = logoVal;
+    if (agencyUpdate.rccm || agencyUpdate.nif) {
+      ownerPatch.rccmOrNif = agencyUpdate.rccm || agencyUpdate.nif;
+    }
+    inMemoryUsers[ownerIdx] = { ...inMemoryUsers[ownerIdx], ...ownerPatch };
+    saveLocalUsers(inMemoryUsers);
+  }
+  if (isMysqlConfigured()) {
+    await updateMysqlAgencyProfile(id, user.id, agencyUpdate);
+  }
   return res.json({ success: true, message: "Agence mise \xE0 jour.", agency: getMergedAgencies().find((a) => a.id === id) });
 });
 var inMemoryFavorites = (() => {
@@ -11505,15 +12174,24 @@ app.get("/api/users/:id", (req, res) => {
   if (authUser && (authUser.id === target.id || authUser.role === "admin")) {
     return res.json({ success: true, user: sanitizeUser(target) });
   }
+  const targetRole = String(target.role || "user").trim().toLowerCase();
+  const isIndividual = targetRole === "user" || targetRole === "owner";
   return res.json({
     success: true,
     user: {
       id: target.id,
       name: target.name,
-      role: target.role,
+      role: targetRole,
       agencyName: target.agencyName,
+      preferredCommune: target.preferredCommune,
       avatar: target.avatar,
-      isVerified: Boolean(target.isVerified)
+      isVerified: Boolean(target.isVerified),
+      canContactWhatsapp: Boolean(target.whatsapp || target.phone),
+      ...!isIndividual ? {
+        phone: target.phone,
+        whatsapp: target.whatsapp,
+        email: target.email
+      } : {}
     }
   });
 });
@@ -12022,6 +12700,10 @@ function getSiteBaseUrl(req) {
     return process.env.APP_URL.replace(/\/+$/, "");
   }
   const host = req.get("x-forwarded-host") || req.get("host") || `localhost:${PORT}`;
+  const hostname = String(host).split(",")[0].trim().split(":")[0].toLowerCase();
+  if (hostname === "kinimmo.cd" || hostname === "www.kinimmo.cd" || hostname === "kinimmo.com" || hostname === "www.kinimmo.com") {
+    return "https://kinimmo.com";
+  }
   const proto = req.get("x-forwarded-proto") || req.protocol || "https";
   return `${proto}://${host}`.replace(/\/+$/, "");
 }
@@ -12340,7 +13022,7 @@ function injectSeoTagsIntoHtml(html, meta) {
   const safeCanonical = escapeHtmlAttr(meta.canonicalUrl);
   const safeImage = escapeHtmlAttr(meta.imageUrl);
   const safeType = escapeHtmlAttr(meta.ogType);
-  let out = html;
+  let out = html.replace(/https:\/\/kinimmo\.cd/gi, "https://kinimmo.com");
   out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
   out = out.replace(
     /<meta\s+name=["']description["']\s+content=["'][^"']*["']\s*\/?>/i,

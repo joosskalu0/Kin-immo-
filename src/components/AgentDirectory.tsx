@@ -3,13 +3,21 @@ import { useApp } from '../context/AppContext';
 import { Agent, Agency } from '../types';
 import { AgentVerificationSubmitModal } from './Dashboard/AgentVerificationSubmitModal';
 import { AgencyRegistrationModal } from './AgencyRegistrationModal';
+import { AvatarMedia } from './Profile/AvatarMedia';
+import { mysqlApi } from '../services/mysqlApi';
+import {
+  evaluateAgentAvailability,
+  formatScheduleSummary,
+  isRealMediaUrl,
+  isRealPhoneValue,
+  normalizeAvailabilitySchedule,
+  normalizeSocialLinks,
+  parseStringArray,
+  sanitizeExternalUrl,
+} from '../utils/profileHelpers';
 import {
   buildWhatsAppUrl,
-  openWhatsApp,
   cleanPhoneNumberForTel,
-  cleanPhoneNumberForWhatsApp,
-  triggerPhoneCall,
-  isMobileDevice
 } from '../utils/whatsapp';
 import {
   Home,
@@ -20,7 +28,6 @@ import {
   MessageSquare,
   Building2,
   ShieldCheck,
-  ShieldAlert,
   Check,
   Trash2,
   Info,
@@ -31,13 +38,11 @@ import {
   X,
   Lock,
   Clock,
-  Sparkles,
-  PlusCircle,
-  FileText,
-  Filter,
   Eye,
   EyeOff,
   UserPlus,
+  Globe,
+  MapPin,
 } from 'lucide-react';
 
 interface AgentDirectoryProps {
@@ -73,11 +78,35 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
   const [verificationFilter, setVerificationFilter] = useState<'all' | 'verified_only' | 'pending_only' | 'hidden_only'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [contactAgentModal, setContactAgentModal] = useState<Agent | null>(null);
+  const [selectedAgencyModal, setSelectedAgencyModal] = useState<Agency | null>(null);
+  const [agencyModalAgents, setAgencyModalAgents] = useState<Agent[] | null>(null);
+  const [loadingAgencyDetail, setLoadingAgencyDetail] = useState(false);
   const [messageSent, setMessageSent] = useState(false);
   const [verificationModalAgent, setVerificationModalAgent] = useState<Agent | null>(null);
   const [showGeneralVerificationInfo, setShowGeneralVerificationInfo] = useState(false);
   const [showSubmitVerificationModal, setShowSubmitVerificationModal] = useState(false);
   const [showAgencyRegistrationModal, setShowAgencyRegistrationModal] = useState(false);
+
+  const openAgencyDetail = async (agency: Agency) => {
+    setSelectedAgencyModal(agency);
+    setAgencyModalAgents(null);
+    setLoadingAgencyDetail(true);
+    try {
+      const res = await mysqlApi.getAgencyById(agency.id);
+      if (res?.success && res?.agency) {
+        setSelectedAgencyModal((prev) =>
+          prev && prev.id === agency.id ? { ...prev, ...res.agency } : prev
+        );
+        if (Array.isArray(res.agents)) {
+          setAgencyModalAgents(res.agents);
+        }
+      }
+    } catch {
+      // Fallback to local context
+    } finally {
+      setLoadingAgencyDetail(false);
+    }
+  };
 
   // Combiner les agents enregistrés avec les profils certifiés de la base de données (hors administrateurs)
   const combinedAgentsList = React.useMemo(() => {
@@ -93,39 +122,60 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
       if (isAdministrator(a.email, a.name, (a as any).role, a.id)) {
         return;
       }
-      map.set(a.id, a);
-      if (a.email) map.set(a.email.toLowerCase(), a);
+      const cleanAgent: Agent = {
+        ...a,
+        phone: isRealPhoneValue(a.phone) ? a.phone : '',
+        whatsapp: isRealPhoneValue(a.whatsapp) ? a.whatsapp : '',
+        avatar: isRealMediaUrl(a.avatar) ? a.avatar : '',
+        specialties: parseStringArray(a.specialties),
+        operatingCommunes: parseStringArray(a.operatingCommunes),
+        languages: parseStringArray(a.languages),
+        availabilitySchedule: normalizeAvailabilitySchedule(a.availabilitySchedule),
+      };
+      map.set(cleanAgent.id, cleanAgent);
+      if (cleanAgent.email) map.set(cleanAgent.email.toLowerCase(), cleanAgent);
     });
 
-    // 2. Add registered users from database (strictly excluding administrators)
+    // 2. Add registered agent users from database (strictly excluding administrators and non-pro users unless flagged)
     (allUsers || []).forEach((u) => {
       if (isAdministrator(u.email, u.name, u.role, u.id) || (u as any).isAdmin) {
         return;
       }
-      const isAgentOrOwner = u.role === 'agent' || u.role === 'owner' || !!u.agencyName || !!u.agentId;
-      if (isAgentOrOwner) {
+      const isAgentUser = u.role === 'agent' || !!u.agentId;
+      if (isAgentUser) {
         const primaryKey = u.agentId || u.id;
         const emailKey = u.email ? u.email.toLowerCase() : '';
-
         const existing = map.get(primaryKey) || (emailKey ? map.get(emailKey) : undefined);
 
+        const realPhone = isRealPhoneValue(u.phone) ? String(u.phone) : '';
+        const realWhatsapp = isRealPhoneValue(u.whatsapp) ? String(u.whatsapp) : realPhone;
+        const realAvatar = isRealMediaUrl(u.avatar) ? String(u.avatar) : '';
+
         if (!existing) {
-          const isVer = u.isVerified || u.kinshasaBadgeVerified || false;
+          const isVer = Boolean(u.isVerified || u.kinshasaBadgeVerified);
           const newAgentObj: Agent = {
             id: primaryKey,
-            name: u.name || 'Agent Immobilier',
-            title: u.role === 'owner' ? 'Propriétaire Vendeur' : 'Agent Immobilier Agréé',
-            email: u.email || '',
-            phone: u.phone || '+243 81 000 0000',
-            whatsapp: u.whatsapp || u.phone || '+243 81 000 0000',
-            avatar: u.avatar || 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=300&auto=format&fit=crop&q=80',
-            agencyName: u.agencyName || 'Kinshasa Immobilier',
-            rating: 5.0,
-            reviewCount: 1,
+            userId: u.id,
+            name: u.name || '',
+            title: (u as any).title || '',
+            email: u.email && !u.email.toLowerCase().endsWith('@phone.kinimmo.cd') ? u.email : '',
+            phone: realPhone,
+            whatsapp: realWhatsapp,
+            avatar: realAvatar,
+            preferredCommune: u.preferredCommune || '',
+            agencyId: u.agencyId || '',
+            agencyName: u.agencyName || '',
+            rating: 0,
+            reviewCount: 0,
             listingsCount: 0,
-            bio: `Agent / Membre partenaire certifié Immocraft Kinshasa. RCCM/NIF: ${u.rccmOrNif || 'CD/KIN/RCCM/20-B-04921'}.`,
-            specialties: ['Résidentiel', 'Commercial', 'Conseil Immobilier'],
-            languages: ['Français', 'Lingala'],
+            bio: (u as any).bio || '',
+            specialties: parseStringArray((u as any).specialties),
+            operatingCommunes: parseStringArray((u as any).operatingCommunes),
+            languages: parseStringArray((u as any).languages),
+            experienceYears: (u as any).experienceYears ?? null,
+            professionalCardNumber: (u as any).professionalCardNumber || '',
+            availabilitySchedule: normalizeAvailabilitySchedule(u.availabilitySchedule),
+            lastActiveAt: u.lastActiveAt,
             isVerified: isVer,
             verificationStatus: (u.verificationStatus as any) || (isVer ? 'verified' : 'unverified'),
             verificationDocuments: u.verificationDocuments || [],
@@ -135,13 +185,15 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
           map.set(primaryKey, newAgentObj);
           if (emailKey) map.set(emailKey, newAgentObj);
         } else {
-          // Enhance existing
-          if (!existing.phone && u.phone) existing.phone = u.phone;
-          if (u.whatsapp) existing.whatsapp = u.whatsapp;
-          if (!existing.email && u.email) existing.email = u.email;
-          if ((!existing.agencyName || existing.agencyName === 'Kinshasa Immobilier') && u.agencyName) {
-            existing.agencyName = u.agencyName;
+          if (!existing.phone && realPhone) existing.phone = realPhone;
+          if (!existing.whatsapp && realWhatsapp) existing.whatsapp = realWhatsapp;
+          if (!existing.avatar && realAvatar) existing.avatar = realAvatar;
+          if (!existing.email && u.email && !u.email.toLowerCase().endsWith('@phone.kinimmo.cd')) {
+            existing.email = u.email;
           }
+          if (!existing.agencyName && u.agencyName) existing.agencyName = u.agencyName;
+          if (!existing.agencyId && u.agencyId) existing.agencyId = u.agencyId;
+          if (!existing.lastActiveAt && u.lastActiveAt) existing.lastActiveAt = u.lastActiveAt;
           if (u.isVerified !== undefined) {
             existing.isVerified = u.isVerified;
             existing.verificationStatus = (u.verificationStatus as any) || (u.isVerified ? 'verified' : 'unverified');
@@ -217,11 +269,22 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
   const combinedAgenciesList = React.useMemo(() => {
     const map = new Map<string, Agency>();
 
-    // 1. Ajouter toutes les agences de la base de données
+    // 1. Ajouter toutes les agences de la base de données (sans données factices)
     agencies.forEach((ag) => {
       if (ag && ag.name) {
-        map.set(ag.id, ag);
-        map.set(ag.name.toLowerCase().trim(), ag);
+        const cleanAgency: Agency = {
+          ...ag,
+          logo: isRealMediaUrl(ag.logo) ? ag.logo : '',
+          coverImage: isRealMediaUrl(ag.coverImage) ? ag.coverImage : '',
+          phone: isRealPhoneValue(ag.phone) ? ag.phone : '',
+          whatsapp: isRealPhoneValue(ag.whatsapp) ? ag.whatsapp : '',
+          website: sanitizeExternalUrl(ag.website),
+          communes: parseStringArray(ag.communes),
+          socialLinks: normalizeSocialLinks(ag.socialLinks),
+          openingHours: normalizeAvailabilitySchedule(ag.openingHours),
+        };
+        map.set(cleanAgency.id, cleanAgency);
+        map.set(cleanAgency.name.toLowerCase().trim(), cleanAgency);
       }
     });
 
@@ -232,21 +295,26 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
         const key = agencyName.toLowerCase().trim();
         if (!map.has(key)) {
           const newAgency: Agency = {
-            id: u.agencyId || `agency_${u.id}`,
+            id: u.agencyId || u.id,
             name: agencyName,
-            logo: u.avatar || 'https://images.unsplash.com/photo-1560518883-ce09059eeffa?w=300&auto=format&fit=crop&q=80',
-            address: (u as any).address || 'Kinshasa, RDC',
+            logo: isRealMediaUrl(u.avatar) ? String(u.avatar) : '',
+            coverImage: '',
+            address: (u as any).address || '',
             city: 'Kinshasa',
-            commune: (u as any).commune || 'Gombe',
-            phone: u.phone || '+243 81 000 00 00',
-            whatsapp: u.whatsapp || u.phone || '+243 81 000 00 00',
-            email: u.email || '',
-            website: (u as any).website || '',
+            commune: (u as any).commune || '',
+            communes: parseStringArray((u as any).communes),
+            phone: isRealPhoneValue(u.phone) ? String(u.phone) : '',
+            whatsapp: isRealPhoneValue(u.whatsapp) ? String(u.whatsapp) : '',
+            email: u.email && !u.email.toLowerCase().endsWith('@phone.kinimmo.cd') ? u.email : '',
+            website: sanitizeExternalUrl((u as any).website),
+            socialLinks: {},
+            openingHours: normalizeAvailabilitySchedule(u.availabilitySchedule),
             managerName: u.name,
-            rccm: u.rccmOrNif || 'CD/KIN/RCCM/24-B-03912',
+            rccm: u.rccmOrNif || '',
+            nif: '',
             agentsCount: 1,
-            description: `Agence immobilière enregistrée sur Immocraft Kinshasa. Gestion et transactions immobilières.`,
-            specialties: ['Achat & Vente', 'Location', 'Conseil Immobilier'],
+            description: '',
+            specialties: [],
             isVerified: Boolean(u.isVerified || u.kinshasaBadgeVerified),
             verificationStatus: (u.verificationStatus as any) || (u.isVerified ? 'verified' : 'unverified'),
             subscriptionStatus: 'Active',
@@ -259,57 +327,19 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
       }
     });
 
-    // 3. Include agencies represented by registered agents in combinedAgentsList
-    combinedAgentsList.forEach((agt) => {
-      if (agt.agencyName && agt.agencyName.trim().length > 1) {
-        const cleanName = agt.agencyName.trim();
-        const key = cleanName.toLowerCase();
-        const existing = map.get(key);
-
-        if (!existing) {
-          const generatedAgency: Agency = {
-            id: agt.agencyId || `agency_${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
-            name: cleanName,
-            logo: agt.avatar || 'https://images.unsplash.com/photo-1560518883-ce09059eeffa?w=300&auto=format&fit=crop&q=80',
-            address: `${(agt as any).commune || 'Gombe'}, Kinshasa, RDC`,
-            city: 'Kinshasa',
-            commune: (agt as any).commune || 'Gombe',
-            phone: agt.phone || '+243 81 000 00 00',
-            whatsapp: agt.whatsapp || agt.phone || '+243 81 000 00 00',
-            email: agt.email || '',
-            website: '',
-            managerName: agt.name,
-            rccm: agt.rccmOrNif || 'CD/KIN/RCCM/24-B-03912',
-            agentsCount: 1,
-            description: `Agence immobilière partenaire à Kinshasa. Équipe d'agents agréés au service de vos projets immobiliers.`,
-            specialties: ['Transactions Résidentielles', 'Location Haut Standing', 'Conseil'],
-            isVerified: Boolean(agt.isVerified),
-            verificationStatus: (agt.verificationStatus as any) || (agt.isVerified ? 'verified' : 'unverified'),
-            subscriptionStatus: 'Active',
-            planId: 'agency',
-            createdAt: new Date().toISOString(),
-          };
-          map.set(generatedAgency.id, generatedAgency);
-          map.set(key, generatedAgency);
-        } else {
-          if (agt.phone && !existing.phone) existing.phone = agt.phone;
-          if (agt.whatsapp && !existing.whatsapp) existing.whatsapp = agt.whatsapp;
-          if (agt.email && !existing.email) existing.email = agt.email;
-        }
-      }
-    });
-
     const uniqueAgencies: Agency[] = [];
     const seenAgencyIds = new Set<string>();
     for (const ag of map.values()) {
       if (!seenAgencyIds.has(ag.id)) {
         seenAgencyIds.add(ag.id);
         const realCount = combinedAgentsList.filter(
-          (a) => a.agencyId === ag.id || (a.agencyName && a.agencyName.toLowerCase().trim() === ag.name.toLowerCase().trim())
+          (a) =>
+            a.agencyId === ag.id ||
+            (a.agencyName && a.agencyName.toLowerCase().trim() === ag.name.toLowerCase().trim())
         ).length;
         uniqueAgencies.push({
           ...ag,
-          agentsCount: Math.max(ag.agentsCount || 0, realCount || 1),
+          agentsCount: Math.max(ag.agentsCount || 0, realCount),
         });
       }
     }
@@ -533,6 +563,15 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
             const isVerified = agent.isVerified === true || agent.verificationStatus === 'verified';
             const isPending = !isVerified && agent.verificationStatus === 'pending';
             const isRejected = agent.verificationStatus === 'rejected';
+            const availability = evaluateAgentAvailability(agent.availabilitySchedule, agent.lastActiveAt);
+            const whatsappTarget = isRealPhoneValue(agent.whatsapp)
+              ? String(agent.whatsapp)
+              : isRealPhoneValue(agent.phone)
+              ? String(agent.phone)
+              : '';
+            const specialtiesList = parseStringArray(agent.specialties);
+            const communesList = parseStringArray(agent.operatingCommunes);
+            const languagesList = parseStringArray(agent.languages);
 
             return (
               <div
@@ -549,22 +588,25 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
                   {/* Top Profile */}
                   <div className="flex items-start gap-4">
                     <div className="relative shrink-0">
-                      <img
-                        src={agent.avatar || 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=300&auto=format&fit=crop&q=80'}
-                        alt={agent.name || 'Agent Immobilier'}
-                        className={`w-16 h-16 rounded-2xl object-cover ring-2 ${
+                      <AvatarMedia
+                        src={agent.avatar}
+                        name={agent.name}
+                        alt={agent.name || 'Agent immobilier'}
+                        shape="rounded"
+                        className={`w-16 h-16 ring-2 ${
                           isVerified
                             ? 'ring-emerald-500/60'
                             : isPending
                             ? 'ring-amber-500/50'
                             : 'ring-slate-700'
                         }`}
+                        textClassName="text-lg font-extrabold"
                       />
                       {/* Avatar Shield Badge: Display ONLY if verified */}
                       {isVerified ? (
                         <span
                           className="absolute -bottom-1 -right-1 p-1 bg-slate-950 rounded-full border border-emerald-500 text-emerald-400 shadow-md"
-                          title="Agent Vérifié Immocraft"
+                          title="Agent Vérifié Kinimmo"
                         >
                           <ShieldCheck className="w-3.5 h-3.5 fill-emerald-500/20 text-emerald-400" />
                         </span>
@@ -579,112 +621,113 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
                     </div>
 
                     <div className="space-y-1 min-w-0 flex-1">
-                      <div className="flex items-center gap-1 text-amber-400 text-xs font-bold">
-                        <Star className="w-3.5 h-3.5 fill-amber-400" />
-                        <span>{agent.rating ?? 5.0}</span>
-                        <span className="text-slate-500 font-normal">({agent.reviewCount ?? 0} avis)</span>
-                      </div>
+                      {(agent.reviewCount ?? 0) > 0 && (
+                        <div className="flex items-center gap-1 text-amber-400 text-xs font-bold tabular-nums">
+                          <Star className="w-3.5 h-3.5 fill-amber-400" />
+                          <span>{agent.rating}</span>
+                          <span className="text-slate-500 font-normal">({agent.reviewCount} avis)</span>
+                        </div>
+                      )}
 
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-bold text-white text-base truncate">{agent.name}</h3>
 
+                        {availability.isAvailableNow && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                            Disponible maintenant
+                          </span>
+                        )}
+
                         {agent.isHidden && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[10px] font-black uppercase">
-                            <EyeOff className="w-3 h-3" /> Masqué du Public
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[10px] font-bold">
+                            <EyeOff className="w-3 h-3" /> Masqué
                           </span>
                         )}
 
                         {/* Verified Badge: Rendered ONLY if isVerified is true */}
                         {isVerified ? (
-                          <div className="relative group inline-block">
-                            <button
-                              type="button"
-                              onClick={() => setVerificationModalAgent(agent)}
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-black hover:bg-emerald-500/25 transition-all cursor-pointer shadow-sm"
-                            >
-                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                              <span>Agent Vérifié</span>
-                            </button>
-
-                            {/* Desktop Hover Tooltip */}
-                            <div className="absolute left-0 bottom-full mb-2 w-72 bg-slate-950 border border-slate-800 rounded-2xl p-3.5 text-slate-200 text-xs shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-30 pointer-events-none group-hover:pointer-events-auto">
-                              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
-                                <div className="flex items-center gap-1.5 font-bold text-emerald-400">
-                                  <BadgeCheck className="w-4 h-4 text-emerald-400" />
-                                  <span>Agent Vérifié & Conforme</span>
-                                </div>
-                                <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/30">
-                                  Validé RDC
-                                </span>
-                              </div>
-                              <ul className="space-y-1.5 text-[11px] text-slate-300">
-                                <li className="flex items-start gap-1.5">
-                                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                                  <span><strong>Pièce d'Identité :</strong> {agent.identityDocType === 'passport' ? 'Passeport' : 'CNI'} vérifié(e)</span>
-                                </li>
-                                <li className="flex items-start gap-1.5">
-                                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                                  <span><strong>RCCM / NIF :</strong> {agent.rccmOrNif || 'Enregistré'}</span>
-                                </li>
-                                <li className="flex items-start gap-1.5">
-                                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                                  <span><strong>Audit :</strong> Bureau & Titres fonciers audités</span>
-                                </li>
-                              </ul>
-                              <div className="mt-2.5 pt-2 border-t border-slate-800/80 text-[10px] text-emerald-400 font-semibold flex items-center justify-between">
-                                <span>Contrôle Direction Immocraft</span>
-                                <span className="underline">Détails de l'audit &rarr;</span>
-                              </div>
-                            </div>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setVerificationModalAgent(agent)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-bold hover:bg-emerald-500/25 transition-all cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>Vérifié</span>
+                          </button>
                         ) : isPending ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
                             <Clock className="w-3 h-3" />
-                            <span>Vérification en cours</span>
+                            <span>En vérification</span>
                           </span>
                         ) : isRejected ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 text-[10px] font-bold">
-                            <span>Dossier Incomplet</span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 text-[10px] font-bold">
+                            <span>Dossier incomplet</span>
                           </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 text-[9px] font-semibold">
-                            Non vérifié
-                          </span>
-                        )}
+                        ) : null}
                       </div>
 
-                      <p className="text-xs text-emerald-400 font-medium">{agent.title || 'Agent Immobilier Agréé'}</p>
-                      <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
-                        <Building2 className="w-3 h-3 text-slate-500" />
-                        {agent.agencyName || 'Indépendant Kinshasa'}
-                      </p>
+                      {agent.title && (
+                        <p className="text-xs text-emerald-400 font-medium">{agent.title}</p>
+                      )}
+                      {agent.agencyName && (
+                        <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
+                          <Building2 className="w-3 h-3 text-slate-500 shrink-0" />
+                          <span className="truncate">{agent.agencyName}</span>
+                        </p>
+                      )}
+                      {(agent.experienceYears !== undefined && agent.experienceYears !== null) || languagesList.length > 0 ? (
+                        <p className="text-[11px] text-slate-400 tabular-nums">
+                          {agent.experienceYears !== undefined && agent.experienceYears !== null
+                            ? `${agent.experienceYears} an${agent.experienceYears > 1 ? 's' : ''} d'exp.`
+                            : ''}
+                          {agent.experienceYears !== undefined && agent.experienceYears !== null && languagesList.length > 0
+                            ? ' • '
+                            : ''}
+                          {languagesList.join(', ')}
+                        </p>
+                      ) : null}
                     </div>
                   </div>
 
-                  <p className="text-xs text-slate-300 leading-relaxed line-clamp-3 bg-slate-950/60 p-3 rounded-2xl border border-slate-800/60">
-                    "{agent.bio || 'Agent immobilier partenaire certifié à Kinshasa.'}"
-                  </p>
+                  {agent.bio ? (
+                    <p className="text-xs text-slate-300 leading-relaxed line-clamp-3 bg-slate-950/60 p-3 rounded-2xl border border-slate-800/60">
+                      {agent.bio}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-slate-500 italic bg-slate-950/40 p-3 rounded-2xl border border-slate-800/50">
+                      Profil professionnel en cours de rédaction.
+                    </p>
+                  )}
 
-                  {/* Specialties */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {(Array.isArray(agent.specialties) && agent.specialties.length > 0
-                      ? agent.specialties
-                      : ['Résidentiel', 'Commercial', 'Conseil']
-                    ).map((s) => (
-                      <span
-                        key={s}
-                        className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[10px] text-slate-300 font-medium"
-                      >
-                        {s}
-                      </span>
-                    ))}
-                  </div>
+                  {/* Specialties & Operating Communes */}
+                  {(specialtiesList.length > 0 || communesList.length > 0) && (
+                    <div className="space-y-1.5">
+                      {specialtiesList.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {specialtiesList.map((s) => (
+                            <span
+                              key={s}
+                              className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[10px] text-slate-300 font-medium"
+                            >
+                              {s}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {communesList.length > 0 && (
+                        <p className="text-[11px] text-slate-400 flex items-center gap-1 truncate">
+                          <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
+                          <span className="truncate">{communesList.slice(0, 4).join(', ')}{communesList.length > 4 ? ` +${communesList.length - 4}` : ''}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Footer Stats & Contact */}
-                <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between text-xs">
-                  <span className="text-slate-400 font-semibold">
-                    <strong className="text-white font-bold">{agentListings}</strong> annonces actives
+                <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between text-xs gap-2">
+                  <span className="text-slate-400 font-semibold tabular-nums">
+                    <strong className="text-white font-bold">{agentListings}</strong> annonce{agentListings > 1 ? 's' : ''}
                   </span>
 
                   <div className="flex items-center gap-2">
@@ -700,15 +743,9 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
                         title={agent.isHidden ? "Rendre cet agent visible au public" : "Masquer cet agent du public"}
                       >
                         {agent.isHidden ? (
-                          <>
-                            <EyeOff className="w-3.5 h-3.5 text-rose-400" />
-                            <span className="hidden sm:inline">Masqué</span>
-                          </>
+                          <EyeOff className="w-3.5 h-3.5 text-rose-400" />
                         ) : (
-                          <>
-                            <Eye className="w-3.5 h-3.5 text-slate-400" />
-                            <span className="hidden sm:inline">Visible</span>
-                          </>
+                          <Eye className="w-3.5 h-3.5 text-slate-400" />
                         )}
                       </button>
                     )}
@@ -729,21 +766,22 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
                       </button>
                     )}
 
-                    {/* Bouton WhatsApp direct pour l'Agent */}
-                    <a
-                      href={buildWhatsAppUrl(agent.whatsapp || agent.phone, `Bonjour ${agent.name}, je vous contacte depuis Kinshasa Immobilier.`)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-2 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-black text-xs sm:text-sm transition-transform hover:scale-105 flex items-center gap-1.5 shadow-md shadow-emerald-500/20 cursor-pointer shrink-0"
-                      title={`Échanger directement avec ${agent.name} sur WhatsApp`}
-                    >
-                      <MessageSquare className="w-4 h-4 fill-white" />
-                      <span className="font-bold">WhatsApp</span>
-                    </a>
+                    {whatsappTarget && (
+                      <a
+                        href={buildWhatsAppUrl(whatsappTarget, `Bonjour ${agent.name}, je vous contacte depuis Kinimmo.`)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-2 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                        title={`Échanger avec ${agent.name} sur WhatsApp`}
+                      >
+                        <MessageSquare className="w-4 h-4 fill-white" />
+                        <span>WhatsApp</span>
+                      </a>
+                    )}
 
                     <button
                       onClick={() => setContactAgentModal(agent)}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs sm:text-sm transition-transform hover:scale-105 flex items-center gap-1.5 shadow-md shadow-emerald-500/20 cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                     >
                       <MessageSquare className="w-4 h-4" /> Contacter
                     </button>
@@ -789,29 +827,45 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {sortedAgencies.map((agency) => {
               const agencyListingsCount = getAgencyListingsCount(agency);
+              const agencyPhone = isRealPhoneValue(agency.phone) ? String(agency.phone) : '';
+              const agencyWhatsapp = isRealPhoneValue(agency.whatsapp)
+                ? String(agency.whatsapp)
+                : agencyPhone;
+              const agencyCommunesList = parseStringArray(agency.communes);
 
               return (
                 <div
                   key={agency.id}
                   className="bg-slate-900 border border-slate-800 rounded-3xl p-6 flex flex-col sm:flex-row gap-6 items-start relative group hover:border-slate-700 transition-all shadow-lg"
                 >
-                  <img
-                    src={agency.logo || (agency as any).avatar || 'https://images.unsplash.com/photo-1560518883-ce09059eeffa?w=300&auto=format&fit=crop&q=80'}
+                  <AvatarMedia
+                    src={agency.logo || (agency as any).avatar}
+                    name={agency.name}
                     alt={agency.name}
-                    className="w-24 h-24 rounded-2xl object-cover ring-1 ring-slate-700 shrink-0"
+                    shape="rounded"
+                    className="w-24 h-24 ring-1 ring-slate-700"
+                    textClassName="text-xl font-extrabold"
                   />
-                  <div className="space-y-2 text-xs flex-1">
+                  <div className="space-y-2 text-xs flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-bold text-white text-base">{agency.name}</h3>
+                        <button
+                          type="button"
+                          onClick={() => openAgencyDetail(agency)}
+                          className="font-bold text-white hover:text-emerald-400 text-base text-left cursor-pointer transition-colors"
+                        >
+                          {agency.name}
+                        </button>
                         {agency.isHidden && (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-black uppercase flex items-center gap-1">
-                            <EyeOff className="w-3 h-3" /> Masquée du Public
+                          <span className="px-2 py-0.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-bold flex items-center gap-1">
+                            <EyeOff className="w-3 h-3" /> Masquée
                           </span>
                         )}
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">
-                          Partenaire Certifié
-                        </span>
+                        {(agency.isVerified || agency.verificationStatus === 'verified') && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">
+                            Partenaire certifié
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -827,7 +881,6 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
                             title={agency.isHidden ? "Rendre cette agence visible au public" : "Masquer cette agence du public"}
                           >
                             {agency.isHidden ? <EyeOff className="w-3.5 h-3.5 text-rose-400" /> : <Eye className="w-3.5 h-3.5 text-slate-400" />}
-                            <span className="text-[11px] hidden sm:inline">{agency.isHidden ? "Masquée" : "Visible"}</span>
                           </button>
                         )}
 
@@ -835,45 +888,71 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
                           <button
                             onClick={() => {
                               requestConfirm({
-                                title: "Suppression de l'agence / concessionnaire",
-                                message: `Voulez-vous vraiment supprimer définitivement l'agence / concessionnaire "${agency.name}" ?`,
+                                title: "Suppression de l'agence",
+                                message: `Voulez-vous vraiment supprimer définitivement l'agence "${agency.name}" ?`,
                                 onConfirm: () => deleteAgency(agency.id)
                               });
                             }}
                             className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition-all"
-                            title="Supprimer cette agence / concessionnaire"
+                            title="Supprimer cette agence"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
                     </div>
-                    <p className="text-slate-400">{agency.address || 'Kinshasa, RDC'}, {agency.city || 'Kinshasa'}</p>
-                    {(agency.rccm || (agency as any).rccmOrNif) && (
-                      <p className="text-[11px] font-mono text-emerald-400">RCCM: {agency.rccm || (agency as any).rccmOrNif}</p>
+
+                    {(agency.address || agencyCommunesList.length > 0) && (
+                      <p className="text-slate-400">
+                        {agency.address || agencyCommunesList.join(', ')}
+                      </p>
                     )}
-                    <p className="text-slate-300 leading-relaxed">{agency.description || 'Agence immobilière partenaire à Kinshasa. Gestion, vente et location.'}</p>
-                    <div className="pt-2 text-slate-400 flex flex-wrap items-center gap-2.5">
-                      <a
-                        href={`tel:${cleanPhoneNumberForTel(agency.phone || '+243810000000')}`}
-                        target="_top"
-                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-xs border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer active:scale-95"
+
+                    {(agency.rccm || agency.nif || (agency as any).rccmOrNif) && (
+                      <p className="text-[11px] font-mono text-emerald-400">
+                        {agency.rccm || (agency as any).rccmOrNif ? `RCCM : ${agency.rccm || (agency as any).rccmOrNif}` : ''}
+                        {agency.nif ? `${agency.rccm ? ' • ' : ''}NIF : ${agency.nif}` : ''}
+                      </p>
+                    )}
+
+                    {agency.description && (
+                      <p className="text-slate-300 leading-relaxed line-clamp-2">{agency.description}</p>
+                    )}
+
+                    <div className="pt-2 text-slate-400 flex flex-wrap items-center gap-2">
+                      {agencyPhone && (
+                        <a
+                          href={`tel:${cleanPhoneNumberForTel(agencyPhone)}`}
+                          target="_top"
+                          className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-xs border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer tabular-nums"
+                        >
+                          <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>{agencyPhone}</span>
+                        </a>
+                      )}
+                      {agencyWhatsapp && (
+                        <a
+                          href={buildWhatsAppUrl(agencyWhatsapp, `Bonjour l'équipe ${agency.name}, je vous contacte depuis Kinimmo.`)}
+                          target="_top"
+                          className="px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                          title={`Contacter l'agence ${agency.name} sur WhatsApp`}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 fill-white" />
+                          <span>WhatsApp</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openAgencyDetail(agency)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer transition-colors"
                       >
-                        <Phone className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>{agency.phone || '+243 81 000 00 00'}</span>
-                      </a>
-                      <a
-                        href={buildWhatsAppUrl(agency.whatsapp || agency.phone || '+243810000000', `Bonjour l'équipe ${agency.name}, je vous contacte depuis Kinshasa Immobilier.`)}
-                        target="_top"
-                        className="px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-black text-xs transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
-                        title={`Contacter l'agence ${agency.name} sur WhatsApp`}
-                      >
-                        <MessageSquare className="w-3.5 h-3.5 fill-white" />
-                        <span>WhatsApp</span>
-                      </a>
-                      <span className="text-xs text-slate-400">👥 {agency.agentsCount ?? 1} agents</span>
-                      <span className="px-2.5 py-1 rounded-xl bg-slate-800 text-slate-200 font-semibold border border-slate-700 text-xs">
-                        🏡 <strong className="text-white">{agencyListingsCount}</strong> annonces
+                        Voir l’agence
+                      </button>
+                      <span className="text-xs text-slate-400 tabular-nums">
+                        {agency.agentsCount ?? 0} agent{(agency.agentsCount ?? 0) > 1 ? 's' : ''}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-xl bg-slate-800 text-slate-200 font-semibold border border-slate-700 text-xs tabular-nums">
+                        <strong className="text-white">{agencyListingsCount}</strong> annonce{agencyListingsCount > 1 ? 's' : ''}
                       </span>
                     </div>
                   </div>
@@ -896,38 +975,63 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
             </button>
 
             <div className="flex items-center gap-3">
-              <img
+              <AvatarMedia
                 src={contactAgentModal.avatar}
+                name={contactAgentModal.name}
                 alt={contactAgentModal.name}
-                className="w-12 h-12 rounded-xl object-cover ring-2 ring-emerald-500/40"
+                shape="rounded"
+                className="w-12 h-12 ring-2 ring-emerald-500/40"
               />
               <div>
-                <h4 className="font-bold text-white">{contactAgentModal.name}</h4>
-                <p className="text-xs text-emerald-400 font-medium">{contactAgentModal.title}</p>
-                <p className="text-[11px] text-slate-400">{contactAgentModal.phone}</p>
+                <h4 className="font-bold text-white flex items-center gap-2 flex-wrap">
+                  <span>{contactAgentModal.name}</span>
+                  {evaluateAgentAvailability(
+                    contactAgentModal.availabilitySchedule,
+                    contactAgentModal.lastActiveAt
+                  ).isAvailableNow && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                      Disponible maintenant
+                    </span>
+                  )}
+                </h4>
+                {contactAgentModal.title && (
+                  <p className="text-xs text-emerald-400 font-medium">{contactAgentModal.title}</p>
+                )}
+                {isRealPhoneValue(contactAgentModal.phone) && (
+                  <p className="text-[11px] text-slate-400 tabular-nums">{contactAgentModal.phone}</p>
+                )}
               </div>
             </div>
 
             {/* Quick WhatsApp & Call Buttons */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <a
-                href={buildWhatsAppUrl(contactAgentModal.whatsapp || contactAgentModal.phone, `Bonjour ${contactAgentModal.name}, je vous contacte depuis Kinshasa Immobilier pour une recherche de propriété.`)}
-                target="_top"
-                className="py-2.5 px-3 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer active:scale-95"
-              >
-                <MessageSquare className="w-4 h-4 fill-white" />
-                <span>WhatsApp Direct</span>
-              </a>
+            {(isRealPhoneValue(contactAgentModal.whatsapp) || isRealPhoneValue(contactAgentModal.phone)) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                {isRealPhoneValue(contactAgentModal.whatsapp || contactAgentModal.phone) && (
+                  <a
+                    href={buildWhatsAppUrl(
+                      contactAgentModal.whatsapp || contactAgentModal.phone,
+                      `Bonjour ${contactAgentModal.name}, je vous contacte depuis Kinimmo pour une recherche de propriété.`
+                    )}
+                    target="_top"
+                    className="py-2.5 px-3 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <MessageSquare className="w-4 h-4 fill-white" />
+                    <span>WhatsApp Direct</span>
+                  </a>
+                )}
 
-              <a
-                href={`tel:${cleanPhoneNumberForTel(contactAgentModal.phone)}`}
-                target="_top"
-                className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 border border-slate-700 transition-all cursor-pointer active:scale-95"
-              >
-                <Phone className="w-4 h-4 text-emerald-400" />
-                <span>Appeler ({contactAgentModal.phone})</span>
-              </a>
-            </div>
+                {isRealPhoneValue(contactAgentModal.phone) && (
+                  <a
+                    href={`tel:${cleanPhoneNumberForTel(contactAgentModal.phone)}`}
+                    target="_top"
+                    className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 border border-slate-700 transition-all cursor-pointer tabular-nums"
+                  >
+                    <Phone className="w-4 h-4 text-emerald-400" />
+                    <span>Appeler ({contactAgentModal.phone})</span>
+                  </a>
+                )}
+              </div>
+            )}
 
             {messageSent ? (
               <div className="p-4 rounded-xl bg-emerald-500/20 border border-emerald-500 text-emerald-400 text-center font-bold text-xs">
@@ -1017,10 +1121,12 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
             {verificationModalAgent && (
               <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-4 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <img
+                  <AvatarMedia
                     src={verificationModalAgent.avatar}
+                    name={verificationModalAgent.name}
                     alt={verificationModalAgent.name}
-                    className="w-12 h-12 rounded-xl object-cover ring-2 ring-emerald-500/40"
+                    shape="rounded"
+                    className="w-12 h-12 ring-2 ring-emerald-500/40"
                   />
                   <div>
                     <h4 className="font-bold text-white text-sm flex items-center gap-1.5">
@@ -1139,6 +1245,265 @@ export const AgentDirectory: React.FC<AgentDirectoryProps> = ({ initialTab = 'ag
         isOpen={showAgencyRegistrationModal}
         onClose={() => setShowAgencyRegistrationModal(false)}
       />
+
+      {/* Agency Public Detail Modal (page agence + équipe + horaires) */}
+      {selectedAgencyModal && (() => {
+        const detailAgency = selectedAgencyModal;
+        const safeWebsite = sanitizeExternalUrl(detailAgency.website);
+        const socials = normalizeSocialLinks(detailAgency.socialLinks);
+        const openingSummary = formatScheduleSummary(detailAgency.openingHours);
+        const communesList = parseStringArray(detailAgency.communes);
+        const detailPhone = isRealPhoneValue(detailAgency.phone) ? String(detailAgency.phone) : '';
+        const detailWhatsapp = isRealPhoneValue(detailAgency.whatsapp)
+          ? String(detailAgency.whatsapp)
+          : detailPhone;
+
+        const fallbackTeam = combinedAgentsList.filter(
+          (ag) =>
+            ag.agencyId === detailAgency.id ||
+            (ag.agencyName &&
+              ag.agencyName.toLowerCase().trim() === detailAgency.name.toLowerCase().trim())
+        );
+        const teamAgents = agencyModalAgents && agencyModalAgents.length > 0 ? agencyModalAgents : fallbackTeam;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setSelectedAgencyModal(null)}
+          >
+            <div
+              className="bg-white border border-slate-200 rounded-3xl w-full max-w-3xl overflow-hidden shadow-2xl text-slate-900 my-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Cover image */}
+              {isRealMediaUrl(detailAgency.coverImage) && (
+                <div className="relative h-44 sm:h-52 w-full bg-slate-100">
+                  <img
+                    src={String(detailAgency.coverImage)}
+                    alt={`Couverture ${detailAgency.name}`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+
+              <div className="p-5 sm:p-6 space-y-6">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
+                    <AvatarMedia
+                      src={detailAgency.logo}
+                      name={detailAgency.name}
+                      alt={detailAgency.name}
+                      shape="rounded"
+                      className="w-16 h-16 border border-slate-200"
+                      textClassName="text-lg font-extrabold"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="text-xl font-extrabold text-slate-900 truncate">
+                        {detailAgency.name}
+                      </h3>
+                      {detailAgency.address && (
+                        <p className="text-xs text-slate-600 mt-0.5 flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>{detailAgency.address}</span>
+                        </p>
+                      )}
+                      {(detailAgency.rccm || detailAgency.nif) && (
+                        <p className="text-[11px] font-mono text-slate-500 mt-1">
+                          {detailAgency.rccm ? `RCCM : ${detailAgency.rccm}` : ''}
+                          {detailAgency.rccm && detailAgency.nif ? ' • ' : ''}
+                          {detailAgency.nif ? `NIF : ${detailAgency.nif}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAgencyModal(null)}
+                    className="p-2 rounded-xl hover:bg-slate-100 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
+                    aria-label="Fermer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {detailAgency.description && (
+                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                    {detailAgency.description}
+                  </p>
+                )}
+
+                {communesList.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Communes desservies
+                    </h4>
+                    <div className="flex flex-wrap gap-1.5">
+                      {communesList.map((c) => (
+                        <span
+                          key={c}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700"
+                        >
+                          {c}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Coordonnées, site web, réseaux & horaires */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                    <h4 className="font-bold text-slate-900">Contact & liens officiels</h4>
+                    <div className="flex flex-wrap gap-2">
+                      {detailPhone && (
+                        <a
+                          href={`tel:${cleanPhoneNumberForTel(detailPhone)}`}
+                          target="_top"
+                          className="px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 font-bold inline-flex items-center gap-1.5 tabular-nums"
+                        >
+                          <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>{detailPhone}</span>
+                        </a>
+                      )}
+                      {detailWhatsapp && (
+                        <a
+                          href={buildWhatsAppUrl(
+                            detailWhatsapp,
+                            `Bonjour l'équipe ${detailAgency.name}, je vous contacte depuis Kinimmo.`
+                          )}
+                          target="_top"
+                          className="px-3 py-2 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold inline-flex items-center gap-1.5"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </a>
+                      )}
+                    </div>
+                    {detailAgency.email && (
+                      <p className="text-slate-600 flex items-center gap-1.5">
+                        <Mail className="w-3.5 h-3.5 text-slate-400" />
+                        <span>{detailAgency.email}</span>
+                      </p>
+                    )}
+                    {safeWebsite && (
+                      <p className="flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-slate-400" />
+                        <a
+                          href={safeWebsite}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[#1D4ED8] hover:underline font-semibold truncate"
+                        >
+                          {safeWebsite}
+                        </a>
+                      </p>
+                    )}
+                    {Object.entries(socials).length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {Object.entries(socials).map(([net, url]) =>
+                          url ? (
+                            <a
+                              key={net}
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-[#1D4ED8] text-[11px] font-bold capitalize"
+                            >
+                              {net}
+                            </a>
+                          ) : null
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                    <h4 className="font-bold text-slate-900">Horaires d’ouverture (Kinshasa)</h4>
+                    {openingSummary.length > 0 ? (
+                      <ul className="space-y-1 text-slate-700 tabular-nums">
+                        {openingSummary.map((line) => (
+                          <li key={line}>{line}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-slate-500">Horaires non renseignés pour le moment.</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Équipe d'agents rattachés avec badge Disponible maintenant */}
+                <div className="space-y-3 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-bold text-slate-900">
+                      Agents de l’agence ({teamAgents.length})
+                    </h4>
+                    {loadingAgencyDetail && (
+                      <span className="text-xs text-slate-400">Actualisation...</span>
+                    )}
+                  </div>
+
+                  {teamAgents.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      Aucun agent rattaché affiché publiquement pour cette agence.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {teamAgents.map((teamAgent) => {
+                        const teamAvail = evaluateAgentAvailability(
+                          teamAgent.availabilitySchedule,
+                          teamAgent.lastActiveAt
+                        );
+                        return (
+                          <div
+                            key={teamAgent.id}
+                            className="p-3.5 rounded-2xl border border-slate-200 bg-white flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <AvatarMedia
+                                src={teamAgent.avatar}
+                                name={teamAgent.name}
+                                shape="rounded"
+                                className="w-11 h-11 border border-slate-200"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-900 truncate">
+                                  {teamAgent.name}
+                                </p>
+                                {teamAgent.title && (
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {teamAgent.title}
+                                  </p>
+                                )}
+                                {teamAvail.isAvailableNow && (
+                                  <span className="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                                    Disponible maintenant
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAgencyModal(null);
+                                setContactAgentModal(teamAgent);
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shrink-0 cursor-pointer"
+                            >
+                              Contacter
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -1,7 +1,7 @@
 const pool = require('../config/database');
 
 /**
- * Récupérer un profil utilisateur public
+ * Récupérer un profil utilisateur public (avec protection stricte du téléphone d'un particulier)
  * GET /api/users/:id
  */
 async function getUserProfile(req, res, next) {
@@ -9,8 +9,8 @@ async function getUserProfile(req, res, next) {
     const { id } = req.params;
 
     const [rows] = await pool.execute(
-      `SELECT id, name, email, phone, whatsapp, role, avatar, agency_name, is_verified,
-              kinshasa_badge_verified, created_at
+      `SELECT id, name, email, phone, whatsapp, role, avatar, agency_name,
+              preferred_commune, is_verified, kinshasa_badge_verified, created_at
        FROM users WHERE id = ? LIMIT 1`,
       [id]
     );
@@ -19,7 +19,34 @@ async function getUserProfile(req, res, next) {
       return res.status(404).json({ success: false, message: 'Utilisateur introuvable.' });
     }
 
-    res.json({ success: true, user: rows[0] });
+    const row = rows[0];
+    const targetRole = String(row.role || 'user').trim().toLowerCase();
+    const isIndividual = targetRole === 'user' || targetRole === 'owner';
+    const isSelfOrAdmin = Boolean(
+      req.user && (req.user.id === row.id || req.user.role === 'admin' || req.user.role === 'super_admin')
+    );
+
+    const safeUser = {
+      id: row.id,
+      name: row.name,
+      role: targetRole,
+      avatar: row.avatar || null,
+      agency_name: row.agency_name || null,
+      preferred_commune: row.preferred_commune || null,
+      is_verified: Boolean(row.is_verified),
+      kinshasa_badge_verified: Boolean(row.kinshasa_badge_verified),
+      created_at: row.created_at,
+      canContactWhatsapp: Boolean(row.whatsapp || row.phone),
+      ...(!isIndividual || isSelfOrAdmin
+        ? {
+            email: row.email,
+            phone: row.phone,
+            whatsapp: row.whatsapp
+          }
+        : {})
+    };
+
+    res.json({ success: true, user: safeUser });
   } catch (error) {
     next(error);
   }
@@ -35,7 +62,8 @@ async function getAllUsers(req, res, next) {
 
     let sql = `
       SELECT id, name, email, phone, whatsapp, role, agency_name, avatar,
-             is_verified, kinshasa_badge_verified, rccm_or_nif, plan_id, subscription_status, created_at
+             preferred_commune, is_verified, kinshasa_badge_verified, rccm_or_nif,
+             plan_id, subscription_status, last_active_at, created_at
       FROM users WHERE 1=1
     `;
     const params = [];

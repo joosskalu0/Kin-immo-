@@ -1,44 +1,40 @@
-import { Agency, Agent, Property, User } from '../types';
+import { Agency, Agent, AvailabilitySchedule, Property, User } from '../types';
+import {
+  evaluateAgentAvailability,
+  isRealMediaUrl,
+  isRealPhoneValue,
+} from './profileHelpers';
+import { buildWhatsAppUrl } from './whatsapp';
 
-const DEFAULT_ADVERTISER_NAME = 'Conseiller Kinimmo';
-const DEFAULT_ADVERTISER_PHONE = '+243 81 000 0001';
-const DEFAULT_ADVERTISER_EMAIL = 'contact@kinimmo.com';
-const DEFAULT_ADVERTISER_AVATAR =
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80';
-
-const PLACEHOLDER_PHONE_DIGITS = new Set(['243810000000', '243810000001', '810000000', '810000001']);
+const DEFAULT_ADVERTISER_NAME = 'Annonceur Kinimmo';
 
 function isNonEmptyString(val: unknown): val is string {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
 export function isPlaceholderPhone(phone?: string | null): boolean {
-  if (!isNonEmptyString(phone)) return true;
-  const digits = phone.replace(/\D/g, '');
-  return !digits || PLACEHOLDER_PHONE_DIGITS.has(digits);
+  return !isRealPhoneValue(phone);
 }
 
-function pickPreferredPhone(...candidates: Array<string | undefined | null>): string {
+function pickRealPhone(...candidates: Array<string | undefined | null>): string {
   for (const candidate of candidates) {
-    if (isNonEmptyString(candidate) && !isPlaceholderPhone(candidate)) {
-      return candidate.trim();
+    if (isRealPhoneValue(candidate)) {
+      return candidate!.trim();
     }
   }
-  for (const candidate of candidates) {
-    if (isNonEmptyString(candidate)) {
-      return candidate.trim();
-    }
-  }
-  return DEFAULT_ADVERTISER_PHONE;
+  return '';
 }
 
 function pickPreferredEmail(...candidates: Array<string | undefined | null>): string {
   for (const candidate of candidates) {
-    if (isNonEmptyString(candidate) && candidate.trim().toLowerCase() !== DEFAULT_ADVERTISER_EMAIL) {
-      return candidate.trim();
+    if (isNonEmptyString(candidate)) {
+      const trimmed = candidate.trim();
+      if (trimmed.includes('@') && !trimmed.toLowerCase().endsWith('@phone.kinimmo.cd')) {
+        return trimmed;
+      }
     }
   }
-  return DEFAULT_ADVERTISER_EMAIL;
+  return '';
 }
 
 function pickPreferredString(...candidates: Array<string | undefined | null>): string | undefined {
@@ -48,6 +44,15 @@ function pickPreferredString(...candidates: Array<string | undefined | null>): s
     }
   }
   return undefined;
+}
+
+function pickRealPhoto(...candidates: Array<string | undefined | null>): string {
+  for (const candidate of candidates) {
+    if (isRealMediaUrl(candidate)) {
+      return candidate!.trim();
+    }
+  }
+  return '';
 }
 
 export interface AdvertiserResolutionContext {
@@ -67,6 +72,12 @@ export interface ResolvedPropertyAdvertiser {
   email: string;
   agencyName: string;
   isVerified: boolean;
+  isIndividualSeller: boolean;
+  showPhoneButton: boolean;
+  canContactWhatsapp: boolean;
+  buildWhatsappContactUrl: (message?: string) => string | null;
+  isAvailableNow: boolean;
+  availabilityLabel: string;
   tenureSourceDate: string;
 }
 
@@ -95,15 +106,13 @@ export function findPropertyAgency(
     const byId = agencies.find(
       (ag) =>
         ag.id === property.agencyId ||
-        ag.name === property.agencyName ||
-        (property.agencyId === 'agency_1' && ag.id === 'agency_congo_luxury') ||
-        (property.agencyId === 'agency_2' && ag.id === 'agency_fleuve_habitat')
+        (property.agencyName && ag.name === property.agencyName)
     );
     if (byId) return byId;
   }
   if (agent?.agencyId) {
     const byAgentAgency = agencies.find(
-      (ag) => ag.id === agent.agencyId || ag.name === agent.agencyName
+      (ag) => ag.id === agent.agencyId || (agent.agencyName && ag.name === agent.agencyName)
     );
     if (byAgentAgency) return byAgentAgency;
   }
@@ -132,6 +141,17 @@ export function resolvePropertyAdvertiser(
       (u.email && emailCandidates.includes(u.email.trim().toLowerCase()))
   );
 
+  // Déterminer si l'annonceur est un particulier (rôle user/owner sans statut pro agent/agence)
+  const effectiveRole =
+    property.advertiserRole ||
+    matchedUser?.role ||
+    (agency ? 'agency' : agent ? 'agent' : undefined);
+
+  const isIndividualSeller = Boolean(
+    property.isIndividualSeller === true ||
+      ((effectiveRole === 'user' || effectiveRole === 'owner') && !agent && !agency)
+  );
+
   const name =
     pickPreferredString(
       agent?.name,
@@ -142,37 +162,15 @@ export function resolvePropertyAdvertiser(
       property.agencyName
     ) || DEFAULT_ADVERTISER_NAME;
 
-  const photo =
-    pickPreferredString(
-      agent?.avatar,
-      matchedUser?.avatar,
-      property.agentAvatar,
-      agency?.logo,
-      property.agencyLogo
-    ) || DEFAULT_ADVERTISER_AVATAR;
-
-  const phone = pickPreferredPhone(
-    matchedUser?.phone,
-    property.agentPhone,
-    property.contactPhone,
-    agent?.phone,
-    agency?.phone,
-    property.agencyPhone,
-    matchedUser?.whatsapp,
-    property.agentWhatsapp,
-    property.contactWhatsapp,
-    agent?.whatsapp,
-    agency?.whatsapp,
-    property.agencyWhatsapp
+  const photo = pickRealPhoto(
+    agent?.avatar,
+    matchedUser?.avatar,
+    property.agentAvatar,
+    agency?.logo,
+    property.agencyLogo
   );
 
-  const whatsapp = pickPreferredPhone(
-    matchedUser?.whatsapp,
-    property.agentWhatsapp,
-    property.contactWhatsapp,
-    agent?.whatsapp,
-    agency?.whatsapp,
-    property.agencyWhatsapp,
+  const rawProPhone = pickRealPhone(
     matchedUser?.phone,
     property.agentPhone,
     property.contactPhone,
@@ -181,17 +179,53 @@ export function resolvePropertyAdvertiser(
     property.agencyPhone
   );
 
-  const email = pickPreferredEmail(
-    matchedUser?.email,
-    property.agentEmail,
-    property.contactEmail,
-    agent?.email,
-    agency?.email,
-    property.agencyEmail
+  const rawWhatsapp = pickRealPhone(
+    matchedUser?.whatsapp,
+    property.agentWhatsapp,
+    property.contactWhatsapp,
+    agent?.whatsapp,
+    agency?.whatsapp,
+    property.agencyWhatsapp,
+    rawProPhone
   );
 
+  // Confidentialité stricte : le téléphone d'un particulier n'est jamais exposé publiquement
+  const phone = isIndividualSeller ? '' : rawProPhone;
+  const whatsapp = isIndividualSeller ? '' : rawWhatsapp;
+  const showPhoneButton = !isIndividualSeller && Boolean(phone);
+
+  const canContactWhatsapp = isIndividualSeller
+    ? Boolean(property.canContactWhatsapp || rawWhatsapp)
+    : Boolean(whatsapp);
+
+  const buildWhatsappContactUrl = (message?: string): string | null => {
+    if (isIndividualSeller) {
+      if (!canContactWhatsapp) return null;
+      const base =
+        property.whatsappRedirectUrl ||
+        `/api/properties/${encodeURIComponent(property.id)}/whatsapp`;
+      if (!message) return base;
+      const sep = base.includes('?') ? '&' : '?';
+      return `${base}${sep}text=${encodeURIComponent(message)}`;
+    }
+    if (!whatsapp) return null;
+    return buildWhatsAppUrl(whatsapp, message);
+  };
+
+  const email = isIndividualSeller
+    ? ''
+    : pickPreferredEmail(
+        matchedUser?.email,
+        property.agentEmail,
+        property.contactEmail,
+        agent?.email,
+        agency?.email,
+        property.agencyEmail
+      );
+
   const agencyName =
-    pickPreferredString(agency?.name, agent?.agencyName, property.agencyName) || 'Kinimmo Partenaire';
+    pickPreferredString(agency?.name, agent?.agencyName, property.agencyName) ||
+    (isIndividualSeller ? 'Particulier' : '');
 
   const isVerified = Boolean(
     property.trust_status === 'property_verified' ||
@@ -202,6 +236,19 @@ export function resolvePropertyAdvertiser(
       agency?.isVerified ||
       agency?.verificationStatus === 'verified'
   );
+
+  // Évaluation disponibilité en direct de l'agent (« Disponible maintenant »)
+  const schedule: AvailabilitySchedule | undefined =
+    agent?.availabilitySchedule ||
+    matchedUser?.availabilitySchedule ||
+    property.agentAvailabilitySchedule;
+  const lastActive =
+    agent?.lastActiveAt ||
+    matchedUser?.lastActiveAt ||
+    property.agentLastActiveAt;
+  const availability = isIndividualSeller
+    ? { isAvailableNow: false, label: '' }
+    : evaluateAgentAvailability(schedule, lastActive);
 
   const tenureSourceDate =
     matchedUser?.createdAt ||
@@ -221,6 +268,12 @@ export function resolvePropertyAdvertiser(
     email,
     agencyName,
     isVerified,
+    isIndividualSeller,
+    showPhoneButton,
+    canContactWhatsapp,
+    buildWhatsappContactUrl,
+    isAvailableNow: availability.isAvailableNow,
+    availabilityLabel: availability.isAvailableNow ? availability.label : '',
     tenureSourceDate,
   };
 }

@@ -63,6 +63,10 @@ async function authenticateToken(req, res, next) {
     const userRow = rows[0];
     userRow.role = String(userRow.role || 'user').trim().toLowerCase();
     req.user = userRow;
+    pool.execute('UPDATE users SET last_active_at = NOW() WHERE id = ?', [userRow.id]).catch(() => {});
+    if (userRow.role === 'agent') {
+      pool.execute('UPDATE agents SET last_active_at = NOW() WHERE user_id = ?', [userRow.id]).catch(() => {});
+    }
     next();
   } catch (error) {
     return res.status(403).json({

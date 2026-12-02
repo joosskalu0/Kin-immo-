@@ -36,6 +36,7 @@ export interface ParsedAppRoute {
   authToken: string | null;
   proSection: ProSectionTab;
   proSubSection: string | null;
+  accountSection?: 'overview' | 'profile';
   adminSection: string | null;
   editPropertyId: string | null;
   boostPropertyId: string | null;
@@ -185,7 +186,8 @@ export function parseAppRoute(pathname: string, search = ''): ParsedAppRoute {
   if (cleanPath === '/confirmer-email') return { ...base, tab: 'auth', authView: 'verify_email', authToken: params.get('token') };
   if (cleanPath === '/mot-de-passe-oublie') return { ...base, tab: 'auth', authView: 'forgot_password' };
   if (cleanPath === '/reinitialiser-mot-de-passe') return { ...base, tab: 'auth', authView: 'reset_password', authToken: params.get('token') };
-  if (cleanPath === '/compte') return { ...base, tab: 'account' };
+  if (cleanPath === '/compte') return { ...base, tab: 'account', accountSection: 'overview' };
+  if (cleanPath === '/compte/profil') return { ...base, tab: 'account', accountSection: 'profile' };
   if (cleanPath === '/compte/securite') return { ...base, tab: 'security' };
   if (cleanPath === '/visites' || cleanPath.startsWith('/visites/')) return { ...base, tab: 'visites' };
   if (cleanPath === '/agences') return { ...base, tab: 'agencies' };

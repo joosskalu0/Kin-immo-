@@ -547,6 +547,12 @@ export const mysqlApi = {
       body: JSON.stringify(data)
     });
   },
+  async updateAgentProfile(data: any) {
+    return apiRequest('/agents/profile', {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  },
   async getAgents(search?: string) {
     const q = search ? `?search=${encodeURIComponent(search)}` : '';
     return apiRequest(`/agents${q}`);

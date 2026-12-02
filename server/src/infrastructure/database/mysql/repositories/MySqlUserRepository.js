@@ -33,6 +33,8 @@ class MySqlUserRepository extends IUserRepository {
       phone: row.phone,
       whatsapp: row.whatsapp,
       role: String(row.role || 'user').trim().toLowerCase(),
+      preferred_commune: row.preferred_commune,
+      notification_preferences: row.notification_preferences,
       agency_id: row.agency_id,
       agency_name: row.agency_name,
       avatar: row.avatar,
@@ -41,6 +43,7 @@ class MySqlUserRepository extends IUserRepository {
       rccm_or_nif: row.rccm_or_nif,
       plan_id: row.plan_id,
       subscription_status: row.subscription_status,
+      last_active_at: row.last_active_at,
       created_at: row.created_at,
       updated_at: row.updated_at
     });
@@ -54,8 +57,9 @@ class MySqlUserRepository extends IUserRepository {
   async findById(id) {
     const query = `
       SELECT id, name, email, password_hash, phone, whatsapp, role,
+             preferred_commune, notification_preferences,
              agency_id, agency_name, avatar, is_verified, kinshasa_badge_verified,
-             rccm_or_nif, plan_id, subscription_status, created_at, updated_at
+             rccm_or_nif, plan_id, subscription_status, last_active_at, created_at, updated_at
       FROM users
       WHERE id = ?
       LIMIT 1
@@ -78,8 +82,9 @@ class MySqlUserRepository extends IUserRepository {
 
     const baseSelect = `
       SELECT id, name, email, password_hash, phone, whatsapp, role,
+             preferred_commune, notification_preferences,
              agency_id, agency_name, avatar, is_verified, kinshasa_badge_verified,
-             rccm_or_nif, plan_id, subscription_status, created_at, updated_at
+             rccm_or_nif, plan_id, subscription_status, last_active_at, created_at, updated_at
       FROM users
     `;
 
@@ -140,9 +145,10 @@ class MySqlUserRepository extends IUserRepository {
     const query = `
       INSERT INTO users (
         id, name, email, password_hash, phone, whatsapp, role,
+        preferred_commune, notification_preferences,
         agency_id, agency_name, avatar, is_verified, kinshasa_badge_verified,
-        rccm_or_nif, plan_id, subscription_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        rccm_or_nif, plan_id, subscription_status, last_active_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
     `;
 
     const values = [
@@ -153,6 +159,8 @@ class MySqlUserRepository extends IUserRepository {
       user.phone,
       user.whatsapp,
       user.role,
+      user.preferred_commune || null,
+      user.notification_preferences ? JSON.stringify(user.notification_preferences) : null,
       user.agency_id,
       user.agency_name,
       user.avatar,
@@ -165,23 +173,23 @@ class MySqlUserRepository extends IUserRepository {
 
     await this.pool.execute(query, values);
 
-    // Si rôle Agent, création de l'enregistrement dans agents si absent
+    // Si rôle Agent, création de l'enregistrement dans agents si absent (sans valeurs de démonstration)
     if (user.role === 'agent') {
       const agentId = `agent_${Date.now()}`;
       await this.pool.execute(
-        `INSERT IGNORE INTO agents (id, user_id, name, email, phone, whatsapp, title)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [agentId, userId, user.name, user.email, user.phone || '', user.whatsapp || '', 'Courtier Immobilier Kinshasa']
+        `INSERT IGNORE INTO agents (id, user_id, name, email, phone, whatsapp, title, last_active_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [agentId, userId, user.name, user.email, user.phone || null, user.whatsapp || null, '']
       );
     }
 
-    // Si rôle Agence, création de l'enregistrement dans agencies si absent
+    // Si rôle Agence, création de l'enregistrement dans agencies si absent (sans valeurs de démonstration)
     if (user.role === 'agency') {
       const agencyId = user.agency_id || `agency_${Date.now()}`;
       await this.pool.execute(
         `INSERT IGNORE INTO agencies (id, name, email, phone, whatsapp, owner_user_id)
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [agencyId, user.agency_name || user.name, user.email, user.phone || '', user.whatsapp || '', userId]
+        [agencyId, user.agency_name || user.name, user.email, user.phone || null, user.whatsapp || null, userId]
       );
       if (!user.agency_id) {
         await this.pool.execute('UPDATE users SET agency_id = ? WHERE id = ?', [agencyId, userId]);
@@ -203,8 +211,12 @@ class MySqlUserRepository extends IUserRepository {
         phone = ?,
         whatsapp = ?,
         avatar = ?,
+        preferred_commune = ?,
+        notification_preferences = ?,
         rccm_or_nif = ?,
-        agency_name = ?
+        agency_id = ?,
+        agency_name = ?,
+        last_active_at = NOW()
       WHERE id = ?
     `;
 
@@ -213,7 +225,10 @@ class MySqlUserRepository extends IUserRepository {
       user.phone,
       user.whatsapp,
       user.avatar,
+      user.preferred_commune || null,
+      user.notification_preferences ? JSON.stringify(user.notification_preferences) : null,
       user.rccm_or_nif,
+      user.agency_id || null,
       user.agency_name,
       user.id
     ];

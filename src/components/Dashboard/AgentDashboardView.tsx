@@ -1,8 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Property, ListingLifecycleStatus, LeadRequest, VisibilityOption, Invoice } from '../../types';
+import { Property, ListingLifecycleStatus, LeadRequest, VisibilityOption, Invoice, AvailabilitySchedule, NotificationPreferences } from '../../types';
 import { mysqlApi } from '../../services/mysqlApi';
 import { buildBoostPath, dispatchAppNavigate } from '../../utils/navigation';
+import { KINSHASA_COMMUNES_LIST } from '../../data/kinshasaLocations';
+import {
+  AGENT_LANGUAGE_OPTIONS,
+  AGENT_SPECIALTY_OPTIONS,
+  createEmptyAvailabilitySchedule,
+  evaluateAgentAvailability,
+  isRealPhoneValue,
+  normalizeAvailabilitySchedule,
+  normalizeNotificationPreferences,
+  parseStringArray,
+} from '../../utils/profileHelpers';
 import {
   DEFAULT_FEATURED_SLOTS_LIMIT,
   evaluateBoostRequestStatus,
@@ -22,6 +33,8 @@ import { TrustVerificationModal } from '../Trust/TrustVerificationModal';
 import { AgentTrustSpace } from '../Trust/AgentTrustSpace';
 import { AccountBillingPortal } from './AccountBillingPortal';
 import { PaymentReminderBanner } from './PaymentReminderBanner';
+import { ImageFileField } from '../Profile/ImageFileField';
+import { AvailabilityScheduleEditor } from '../Profile/AvailabilityScheduleEditor';
 import {
   Building2,
   Plus,
@@ -104,6 +117,8 @@ export const AgentDashboardView: React.FC<AgentDashboardViewProps> = ({
     invoices,
     addInvoice,
     agents,
+    agencies,
+    saveAgentProfile,
     subscriptionPlans,
     cdfExchangeRate,
     propertyVideos,
@@ -246,13 +261,129 @@ export const AgentDashboardView: React.FC<AgentDashboardViewProps> = ({
   // Kinimmo Trust Application Modal
   const [isTrustModalOpen, setIsTrustModalOpen] = useState(false);
 
-  // Profile Form State
-  const [profileName, setProfileName] = useState(user?.name || '');
-  const [profilePhone, setProfilePhone] = useState(user?.phone || '+243 ');
-  const [profileWhatsapp, setProfileWhatsapp] = useState(user?.whatsapp || user?.phone || '+243 ');
-  const [profileBio, setProfileBio] = useState('Agent immobilier agréé et conseiller en investissement à Kinshasa.');
-  const [profileSpecialties, setProfileSpecialties] = useState('Villas Gombe, Appartements Ngaliema, Terrains titrés');
+  // Profile Form State (aucune valeur de démonstration par défaut)
+  const matchingAgent = agents.find(
+    (a) => a.id === user?.id || a.userId === user?.id || (user?.agentId && a.id === user.agentId)
+  );
+  const [profileName, setProfileName] = useState('');
+  const [profileAvatar, setProfileAvatar] = useState('');
+  const [profileTitle, setProfileTitle] = useState('');
+  const [profilePhone, setProfilePhone] = useState('');
+  const [profileWhatsapp, setProfileWhatsapp] = useState('');
+  const [profilePreferredCommune, setProfilePreferredCommune] = useState('');
+  const [profileNotifPrefs, setProfileNotifPrefs] = useState<NotificationPreferences>({
+    configured: true,
+    emailAlerts: false,
+    whatsappAlerts: false,
+    inAppAlerts: true,
+    instantAlerts: true,
+    dailyDigest: false,
+    favoriteUpdates: true,
+  });
+  const [profileBio, setProfileBio] = useState('');
+  const [profileSpecialties, setProfileSpecialties] = useState<string[]>([]);
+  const [profileOperatingCommunes, setProfileOperatingCommunes] = useState<string[]>([]);
+  const [profileLanguages, setProfileLanguages] = useState<string[]>([]);
+  const [profileExperienceYears, setProfileExperienceYears] = useState<string>('');
+  const [profileCardNumber, setProfileCardNumber] = useState('');
+  const [agencyMode, setAgencyMode] = useState<'registered' | 'custom' | 'independent'>('independent');
+  const [selectedAgencyId, setSelectedAgencyId] = useState('');
+  const [customAgencyName, setCustomAgencyName] = useState('');
+  const [profileSchedule, setProfileSchedule] = useState<AvailabilitySchedule>(() =>
+    createEmptyAvailabilitySchedule()
+  );
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileSuccessMsg, setProfileSuccessMsg] = useState<string | null>(null);
+  const [profileErrorMsg, setProfileErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    setProfileName(matchingAgent?.name || user.name || '');
+    setProfileAvatar(matchingAgent?.avatar || user.avatar || '');
+    setProfileTitle(matchingAgent?.title || '');
+    setProfilePhone(
+      isRealPhoneValue(matchingAgent?.phone)
+        ? String(matchingAgent?.phone)
+        : isRealPhoneValue(user.phone)
+        ? String(user.phone)
+        : ''
+    );
+    setProfileWhatsapp(
+      isRealPhoneValue(matchingAgent?.whatsapp)
+        ? String(matchingAgent?.whatsapp)
+        : isRealPhoneValue(user.whatsapp)
+        ? String(user.whatsapp)
+        : ''
+    );
+    setProfilePreferredCommune(matchingAgent?.preferredCommune || user.preferredCommune || '');
+    const mergedNotif = normalizeNotificationPreferences(
+      matchingAgent?.notificationPreferences || user.notificationPreferences
+    );
+    setProfileNotifPrefs(
+      mergedNotif
+        ? {
+            emailAlerts: false,
+            whatsappAlerts: false,
+            inAppAlerts: true,
+            instantAlerts: true,
+            dailyDigest: false,
+            favoriteUpdates: true,
+            ...mergedNotif,
+            configured: true,
+          }
+        : {
+            configured: true,
+            emailAlerts: false,
+            whatsappAlerts: false,
+            inAppAlerts: true,
+            instantAlerts: true,
+            dailyDigest: false,
+            favoriteUpdates: true,
+          }
+    );
+    setProfileBio(matchingAgent?.bio || '');
+    setProfileSpecialties(parseStringArray(matchingAgent?.specialties));
+    setProfileOperatingCommunes(parseStringArray(matchingAgent?.operatingCommunes));
+    setProfileLanguages(parseStringArray(matchingAgent?.languages));
+    setProfileExperienceYears(
+      matchingAgent?.experienceYears !== undefined &&
+        matchingAgent?.experienceYears !== null &&
+        String(matchingAgent.experienceYears) !== ''
+        ? String(matchingAgent.experienceYears)
+        : ''
+    );
+    setProfileCardNumber(matchingAgent?.professionalCardNumber || '');
+    setProfileSchedule(normalizeAvailabilitySchedule(matchingAgent?.availabilitySchedule || user.availabilitySchedule));
+
+    const effAgencyId = matchingAgent?.agencyId || user.agencyId || '';
+    const effAgencyName = matchingAgent?.agencyName || user.agencyName || '';
+    if (effAgencyId && agencies.some((ag) => ag.id === effAgencyId)) {
+      setAgencyMode('registered');
+      setSelectedAgencyId(effAgencyId);
+      setCustomAgencyName('');
+    } else if (effAgencyName && effAgencyName.toLowerCase() !== 'indépendant') {
+      const matchedByName = agencies.find(
+        (ag) => ag.name.toLowerCase().trim() === effAgencyName.toLowerCase().trim()
+      );
+      if (matchedByName) {
+        setAgencyMode('registered');
+        setSelectedAgencyId(matchedByName.id);
+        setCustomAgencyName('');
+      } else {
+        setAgencyMode('custom');
+        setSelectedAgencyId('');
+        setCustomAgencyName(effAgencyName);
+      }
+    } else if (effAgencyName.toLowerCase() === 'indépendant') {
+      setAgencyMode('independent');
+      setSelectedAgencyId('');
+      setCustomAgencyName('');
+    } else {
+      setAgencyMode('registered');
+      setSelectedAgencyId('');
+      setCustomAgencyName('');
+    }
+  }, [user, matchingAgent, agencies]);
 
   // Lead quick note / contact state
   const [selectedLead, setSelectedLead] = useState<LeadRequest | null>(null);
@@ -327,18 +458,77 @@ export const AgentDashboardView: React.FC<AgentDashboardViewProps> = ({
     }
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleToggleArrayItem = (
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    item: string
+  ) => {
+    setter((prev) =>
+      prev.includes(item) ? prev.filter((x) => x !== item) : [...prev, item]
+    );
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const updatedUser = {
-      ...user,
-      name: profileName,
-      phone: profilePhone,
-      whatsapp: profileWhatsapp,
-    };
-    setUser(updatedUser);
-    setProfileSuccessMsg('Profil professionnel et numéro WhatsApp mis à jour avec succès !');
-    setTimeout(() => setProfileSuccessMsg(null), 4000);
+    setProfileSuccessMsg(null);
+    setProfileErrorMsg(null);
+
+    if (!profileName.trim()) {
+      setProfileErrorMsg('Veuillez saisir votre nom complet.');
+      return;
+    }
+
+    let resolvedAgencyId = '';
+    let resolvedAgencyName = '';
+    if (agencyMode === 'registered' && selectedAgencyId) {
+      const foundAg = agencies.find((ag) => ag.id === selectedAgencyId);
+      resolvedAgencyId = foundAg?.id || selectedAgencyId;
+      resolvedAgencyName = foundAg?.name || '';
+    } else if (agencyMode === 'custom') {
+      resolvedAgencyName = customAgencyName.trim();
+    } else if (agencyMode === 'independent') {
+      resolvedAgencyName = 'Indépendant';
+    }
+
+    const parsedExp =
+      profileExperienceYears.trim() !== ''
+        ? Math.max(0, Math.min(80, Math.trunc(Number(profileExperienceYears))))
+        : null;
+
+    setIsSavingProfile(true);
+    try {
+      const result = await saveAgentProfile({
+        name: profileName.trim(),
+        avatar: profileAvatar.trim(),
+        title: profileTitle.trim(),
+        phone: profilePhone.trim(),
+        whatsapp: profileWhatsapp.trim(),
+        preferredCommune: profilePreferredCommune.trim(),
+        notificationPreferences: { ...profileNotifPrefs, configured: true },
+        bio: profileBio.trim(),
+        specialties: profileSpecialties,
+        operatingCommunes: profileOperatingCommunes,
+        languages: profileLanguages,
+        experienceYears: Number.isFinite(parsedExp as any) ? parsedExp : null,
+        professionalCardNumber: profileCardNumber.trim(),
+        agencyId: resolvedAgencyId,
+        agencyName: resolvedAgencyName,
+        availabilitySchedule: profileSchedule,
+      });
+
+      if (result.success) {
+        setProfileSuccessMsg('Profil professionnel agent enregistré en base de données.');
+        setTimeout(() => setProfileSuccessMsg(null), 5000);
+      } else {
+        setProfileErrorMsg(
+          result.message || 'Impossible d’enregistrer votre profil professionnel.'
+        );
+      }
+    } catch (err: any) {
+      setProfileErrorMsg(err?.message || 'Erreur réseau lors de l’enregistrement.');
+    } finally {
+      setIsSavingProfile(false);
+    }
   };
 
   return (
@@ -1356,93 +1546,401 @@ export const AgentDashboardView: React.FC<AgentDashboardViewProps> = ({
       )}
 
       {/* ======================================================== */}
-      {/* 10. PROFIL PROFESSIONNEL ET NUMÉRO WHATSAPP */}
+      {/* 10. PROFIL PROFESSIONNEL AGENT (P1 COMPLET)              */}
       {/* ======================================================== */}
-      {activeSection === 'profile_whatsapp' && (
-        <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl space-y-6 shadow-xl">
-          <div>
-            <h3 className="text-lg font-black text-white">Profil Professionnel & Contact WhatsApp</h3>
-            <p className="text-xs text-slate-400">
-              Ces coordonnées sont directement présentées sur vos fiches de biens pour les contacts clients.
-            </p>
-          </div>
-
-          {profileSuccessMsg && (
-            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{profileSuccessMsg}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSaveProfile} className="space-y-4 max-w-xl">
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Nom complet</label>
-              <input
-                type="text"
-                value={profileName}
-                onChange={(e) => setProfileName(e.target.value)}
-                className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {activeSection === 'profile_whatsapp' && (() => {
+        const liveAvailability = evaluateAgentAvailability(
+          profileSchedule,
+          matchingAgent?.lastActiveAt || user?.lastActiveAt || new Date().toISOString()
+        );
+        return (
+          <div className="bg-white border border-slate-200 text-slate-900 p-5 sm:p-6 rounded-2xl space-y-6 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Téléphone d'appel</label>
-                <input
-                  type="text"
-                  value={profilePhone}
-                  onChange={(e) => setProfilePhone(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
-                  required
-                />
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  Profil professionnel & disponibilité
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Complétez vos informations publiques pour l’annuaire, les fiches de biens et les pages agence.
+                </p>
+              </div>
+              <div
+                className={`px-3 py-1.5 rounded-xl border text-xs font-bold shrink-0 ${
+                  liveAvailability.isAvailableNow
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                {liveAvailability.isAvailableNow
+                  ? 'Statut actuel : Disponible maintenant'
+                  : 'Hors ligne ou hors horaires'}
+              </div>
+            </div>
+
+            {profileSuccessMsg && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{profileSuccessMsg}</span>
+              </div>
+            )}
+
+            {profileErrorMsg && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{profileErrorMsg}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveProfile} className="space-y-6">
+              <ImageFileField
+                label="Photo de profil professionnelle"
+                helperText="Affichée dans l’annuaire des agents et sur chacune de vos annonces."
+                value={profileAvatar}
+                onChange={setProfileAvatar}
+                name={profileName || user?.name}
+                variant="avatar"
+              />
+
+              {/* Identité & coordonnées */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Nom complet
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={profileName}
+                    onChange={(e) => setProfileName(e.target.value)}
+                    placeholder="Ex : Jean-Paul Kabasele"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Fonction / Titre affiché
+                  </label>
+                  <input
+                    type="text"
+                    value={profileTitle}
+                    onChange={(e) => setProfileTitle(e.target.value)}
+                    placeholder="Ex : Conseiller immobilier résidentiel & commercial"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Téléphone d’appel
+                  </label>
+                  <input
+                    type="tel"
+                    value={profilePhone}
+                    onChange={(e) => setProfilePhone(e.target.value)}
+                    placeholder="Ex : +243 81 234 56 78"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8] tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Numéro WhatsApp direct (RDC)
+                  </label>
+                  <input
+                    type="tel"
+                    value={profileWhatsapp}
+                    onChange={(e) => setProfileWhatsapp(e.target.value)}
+                    placeholder="Ex : +243 99 123 45 67"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-600 tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Commune préférée / base principale
+                  </label>
+                  <select
+                    value={profilePreferredCommune}
+                    onChange={(e) => setProfilePreferredCommune(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:border-[#1D4ED8]"
+                  >
+                    <option value="">Sélectionner une commune</option>
+                    {KINSHASA_COMMUNES_LIST.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Années d’expérience
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={80}
+                      value={profileExperienceYears}
+                      onChange={(e) => setProfileExperienceYears(e.target.value)}
+                      placeholder="Ex : 5"
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Carte pro (facultatif)
+                    </label>
+                    <input
+                      type="text"
+                      value={profileCardNumber}
+                      onChange={(e) => setProfileCardNumber(e.target.value)}
+                      placeholder="Ex : CP-KIN-2026"
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8]"
+                    />
+                  </div>
+                </div>
               </div>
 
+              {/* Bio */}
               <div>
-                <label className="block text-xs font-bold text-emerald-400 mb-1 flex items-center gap-1">
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>Numéro WhatsApp direct (RDC)</span>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Présentation / Bio professionnelle
                 </label>
-                <input
-                  type="text"
-                  value={profileWhatsapp}
-                  onChange={(e) => setProfileWhatsapp(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-slate-950 border border-emerald-500/50 rounded-xl text-xs text-emerald-300 font-bold focus:outline-none focus:border-emerald-400"
-                  placeholder="+243 81 000 0000"
-                  required
+                <textarea
+                  rows={3}
+                  value={profileBio}
+                  onChange={(e) => setProfileBio(e.target.value)}
+                  placeholder="Décrivez votre expérience, votre approche terrain à Kinshasa et les types de biens que vous accompagnez..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8]"
                 />
               </div>
-            </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Zones & Spécialités Immobilières</label>
-              <input
-                type="text"
-                value={profileSpecialties}
-                onChange={(e) => setProfileSpecialties(e.target.value)}
-                className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+              {/* Spécialités & Langues */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-100">
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-800">
+                    Spécialités immobilières
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {AGENT_SPECIALTY_OPTIONS.map((spec) => {
+                      const active = profileSpecialties.includes(spec);
+                      return (
+                        <button
+                          key={spec}
+                          type="button"
+                          onClick={() => handleToggleArrayItem(setProfileSpecialties, spec)}
+                          className={`px-3 py-2 rounded-xl border text-xs font-bold text-left flex items-center justify-between cursor-pointer transition-colors ${
+                            active
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <span>{spec}</span>
+                          {active && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Présentation / Bio professionnelle</label>
-              <textarea
-                rows={3}
-                value={profileBio}
-                onChange={(e) => setProfileBio(e.target.value)}
-                className="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-800">
+                    Langues parlées
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {AGENT_LANGUAGE_OPTIONS.map((lang) => {
+                      const active = profileLanguages.includes(lang);
+                      return (
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() => handleToggleArrayItem(setProfileLanguages, lang)}
+                          className={`px-3 py-2 rounded-xl border text-xs font-bold text-left flex items-center justify-between cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[#1D4ED8] bg-blue-50 text-[#1D4ED8]'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <span>{lang}</span>
+                          {active && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
 
-            <button
-              type="submit"
-              className="px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/20"
-            >
-              Enregistrer mon profil
-            </button>
-          </form>
-        </div>
-      )}
+              {/* Communes d'activité */}
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold text-slate-800">
+                    Communes d’activité à Kinshasa ({profileOperatingCommunes.length} sélectionnée{profileOperatingCommunes.length > 1 ? 's' : ''})
+                  </label>
+                  {profileOperatingCommunes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setProfileOperatingCommunes([])}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      Tout effacer
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-44 overflow-y-auto p-3 rounded-xl border border-slate-200 bg-slate-50 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {KINSHASA_COMMUNES_LIST.map((commune) => {
+                    const checked = profileOperatingCommunes.includes(commune);
+                    return (
+                      <label
+                        key={commune}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-emerald-600 text-white font-bold'
+                            : 'bg-white border border-slate-200 text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            handleToggleArrayItem(setProfileOperatingCommunes, commune)
+                          }
+                          className="sr-only"
+                        />
+                        <span className="truncate">{commune}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Agence de rattachement */}
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <label className="block text-xs font-bold text-slate-800">
+                  Agence de rattachement
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'registered' as const,
+                      label: 'Agence inscrite sur Kinimmo',
+                    },
+                    {
+                      id: 'custom' as const,
+                      label: 'Saisie libre (autre agence)',
+                    },
+                    {
+                      id: 'independent' as const,
+                      label: 'Agent indépendant',
+                    },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAgencyMode(opt.id)}
+                      className={`px-3 py-2.5 rounded-xl border text-xs font-bold text-left cursor-pointer transition-colors ${
+                        agencyMode === opt.id
+                          ? 'border-[#1D4ED8] bg-blue-50 text-[#1D4ED8]'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {agencyMode === 'registered' && (
+                  <select
+                    value={selectedAgencyId}
+                    onChange={(e) => setSelectedAgencyId(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:border-[#1D4ED8]"
+                  >
+                    <option value="">Sélectionner une agence inscrite...</option>
+                    {agencies.map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.name}
+                        {ag.commune ? ` (${ag.commune})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {agencyMode === 'custom' && (
+                  <input
+                    type="text"
+                    value={customAgencyName}
+                    onChange={(e) => setCustomAgencyName(e.target.value)}
+                    placeholder="Ex : Cabinet Immobilier du Fleuve SARL"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                )}
+              </div>
+
+              {/* Horaires de disponibilité */}
+              <div className="pt-2 border-t border-slate-100">
+                <AvailabilityScheduleEditor
+                  value={profileSchedule}
+                  onChange={setProfileSchedule}
+                  title="Horaires de disponibilité (Kinshasa)"
+                  helperText="Votre badge « Disponible maintenant » s’affiche automatiquement sur l’annuaire, vos fiches de biens et votre page agence pendant vos plages horaires lorsque vous avez été actif il y a moins de 30 minutes."
+                />
+              </div>
+
+              {/* Préférences de notification */}
+              <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                <h4 className="text-sm font-semibold text-slate-900">
+                  Préférences de notification
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    { key: 'inAppAlerts' as const, label: 'Notifications Kinimmo' },
+                    { key: 'emailAlerts' as const, label: 'Alertes par e-mail' },
+                    { key: 'whatsappAlerts' as const, label: 'Rappels WhatsApp' },
+                  ].map((item) => {
+                    const checked = Boolean(profileNotifPrefs[item.key]);
+                    return (
+                      <label
+                        key={item.key}
+                        className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                          checked
+                            ? 'border-emerald-200 bg-emerald-50/40 text-slate-900'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setProfileNotifPrefs((prev) => ({
+                              ...prev,
+                              configured: true,
+                              [item.key]: !prev[item.key],
+                            }))
+                          }
+                          className="w-4 h-4 rounded border-slate-300 text-emerald-600"
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingProfile ? 'Enregistrement...' : 'Enregistrer mon profil agent'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* ======================================================== */}
       {/* 11. NOTIFICATIONS, ASSISTANCE ET PARAMÈTRES */}

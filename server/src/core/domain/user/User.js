@@ -48,6 +48,8 @@ class User {
     avatar = null,
     avatar_url = null,
     address = null,
+    preferred_commune = null,
+    notification_preferences = null,
     agency_id = null,
     agency_name = null,
     is_verified = false,
@@ -55,6 +57,7 @@ class User {
     rccm_or_nif = null,
     plan_id = 'starter',
     subscription_status = 'Active',
+    last_active_at = null,
     created_at = null,
     updated_at = null
   }) {
@@ -65,10 +68,20 @@ class User {
     this.role = User.validateRole(role);
     this.status = status || User.STATUSES.ACTIVE;
     this.phone = phone ? String(phone).trim() : null;
-    this.whatsapp = whatsapp ? String(whatsapp).trim() : (this.phone || null);
+    this.whatsapp = whatsapp ? String(whatsapp).trim() : null;
     this.avatar = avatar || avatar_url || null;
     this.avatar_url = this.avatar;
     this.address = address || null;
+    this.preferred_commune = preferred_commune ? String(preferred_commune).trim() : null;
+    if (typeof notification_preferences === 'string') {
+      try {
+        this.notification_preferences = JSON.parse(notification_preferences);
+      } catch {
+        this.notification_preferences = null;
+      }
+    } else {
+      this.notification_preferences = notification_preferences || null;
+    }
     this.agency_id = agency_id || null;
     this.agency_name = agency_name || null;
     this.is_verified = Boolean(is_verified);
@@ -76,6 +89,7 @@ class User {
     this.rccm_or_nif = rccm_or_nif || null;
     this.plan_id = plan_id || (this.role === 'agency' ? 'agency' : this.role === 'agent' ? 'pro' : 'starter');
     this.subscription_status = subscription_status || 'Active';
+    this.last_active_at = last_active_at ? new Date(last_active_at) : null;
     this.created_at = created_at ? new Date(created_at) : new Date();
     this.updated_at = updated_at ? new Date(updated_at) : new Date();
   }
@@ -167,6 +181,8 @@ class User {
       phone: this.phone,
       whatsapp: this.whatsapp,
       role: this.role,
+      preferredCommune: this.preferred_commune,
+      notificationPreferences: this.notification_preferences,
       agencyId: this.agency_id,
       agencyName: this.agency_name,
       avatar: this.avatar,
@@ -174,6 +190,7 @@ class User {
       kinshasaBadgeVerified: this.kinshasa_badge_verified,
       planId: this.plan_id,
       subscriptionStatus: this.subscription_status,
+      lastActiveAt: this.last_active_at ? this.last_active_at.toISOString() : null,
       createdAt: this.created_at,
       updatedAt: this.updated_at
     };

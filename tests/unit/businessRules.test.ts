@@ -12,6 +12,12 @@ import {
 } from '../../src/utils/suspiciousListingDetector';
 import { resolvePropertyAdvertiser } from '../../src/utils/propertyContact';
 import {
+  computeProfileCompleteness,
+  createEmptyAvailabilitySchedule,
+  evaluateAgentAvailability,
+  sanitizeExternalUrl,
+} from '../../src/utils/profileHelpers';
+import {
   DEFAULT_FEATURED_SLOTS_LIMIT,
   computeBoostMetrics,
   evaluateBoostRequestStatus,
@@ -797,6 +803,152 @@ describe('11. Règles des Hooks React (anti-régression erreur #310)', () => {
     assert.deepEqual(violations, []);
   });
 });
+
+describe('12. Profils P1 : Complétude, Disponibilité en direct (< 30 min) & Confidentialité Particulier', () => {
+  it('calcule 0% sur un profil vide et atteint 100% quand les champs requis sont renseignés (carte pro agent facultative)', () => {
+    const emptyUser = computeProfileCompleteness('user', {});
+    assert.equal(emptyUser.percentage, 0);
+    assert.equal(emptyUser.totalCount, 6);
+
+    // Rejette les faux numéros et avatars de démonstration
+    const fakeUser = computeProfileCompleteness('user', {
+      name: 'Jean Test',
+      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb',
+      phone: '+243 81 000 0000',
+      whatsapp: '+243',
+    });
+    assert.equal(fakeUser.completedCount, 1);
+
+    const completeUser = computeProfileCompleteness('user', {
+      name: 'Grace Mbuyi',
+      avatar: '/uploads/images/grace.webp',
+      phone: '+243 812 345 678',
+      whatsapp: '+243 812 345 678',
+      preferredCommune: 'Gombe',
+      notificationPreferences: { configured: true, emailAlerts: true },
+    });
+    assert.equal(completeUser.percentage, 100);
+
+    const schedule = createEmptyAvailabilitySchedule();
+    schedule.monday = { enabled: true, start: '08:30', end: '17:30' };
+
+    // Agent sans carte professionnelle -> doit quand même atteindre 100%
+    const completeAgentWithoutCard = computeProfileCompleteness('agent', {
+      name: 'Patrick Kabongo',
+      avatar: '/uploads/images/patrick.jpg',
+      phone: '+243 991 223 344',
+      whatsapp: '+243 991 223 344',
+      preferredCommune: 'Ngaliema',
+      notificationPreferences: { configured: true, whatsappAlerts: true },
+      bio: 'Conseiller immobilier résidentiel et commercial à Kinshasa depuis 6 ans.',
+      specialties: ['Vente', 'Location'],
+      operatingCommunes: ['Gombe', 'Ngaliema'],
+      languages: ['Français', 'Lingala'],
+      experienceYears: 6,
+      agencyName: 'Agent indépendant',
+      availabilitySchedule: schedule,
+      professionalCardNumber: '',
+    });
+    assert.equal(completeAgentWithoutCard.percentage, 100);
+
+    const emptyAgency = computeProfileCompleteness('agency', {});
+    assert.equal(emptyAgency.percentage, 0);
+    assert.equal(emptyAgency.totalCount, 14);
+
+    const completeAgency = computeProfileCompleteness('agency', {
+      name: 'Gombe Habitat SARL',
+      logo: '/uploads/images/logo.png',
+      coverImage: '/uploads/images/cover.jpg',
+      address: '14 Avenue du Port, Gombe',
+      communes: ['Gombe', 'Limete'],
+      phone: '+243 815 001 122',
+      whatsapp: '+243 815 001 122',
+      email: 'contact@gombehabitat.cd',
+      rccm: 'CD/KNG/RCCM/24-B-01234',
+      nif: 'A2409876Z',
+      website: 'https://gombehabitat.cd',
+      socialLinks: { facebook: 'https://facebook.com/gombehabitat' },
+      description: 'Agence immobilière spécialisée dans les biens résidentiels et bureaux.',
+      openingHours: schedule,
+    });
+    assert.equal(completeAgency.percentage, 100);
+  });
+
+  it('évalue la disponibilité de l agent selon l heure de Kinshasa et une activité < 30 minutes', () => {
+    const schedule = createEmptyAvailabilitySchedule();
+    // 2026-12-01 est un mardi (tuesday). En Afrique/Kinshasa (UTC+1), 10:30 UTC = 11:30 Kinshasa
+    schedule.tuesday = { enabled: true, start: '08:00', end: '18:00' };
+    const now = new Date('2026-12-01T10:30:00.000Z');
+
+    const active10MinAgo = new Date(now.getTime() - 10 * 60 * 1000).toISOString();
+    const resOnline = evaluateAgentAvailability(schedule, active10MinAgo, now);
+    assert.equal(resOnline.isAvailableNow, true);
+    assert.equal(resOnline.label, 'Disponible maintenant');
+
+    const active31MinAgo = new Date(now.getTime() - 31 * 60 * 1000).toISOString();
+    const resStale = evaluateAgentAvailability(schedule, active31MinAgo, now);
+    assert.equal(resStale.isAvailableNow, false);
+
+    // Hors horaire (20:30 Kinshasa = 19:30 UTC) même avec activité récente
+    const lateEvening = new Date('2026-12-01T19:30:00.000Z');
+    const active2MinAgo = new Date(lateEvening.getTime() - 2 * 60 * 1000).toISOString();
+    const resOffHours = evaluateAgentAvailability(schedule, active2MinAgo, lateEvening);
+    assert.equal(resOffHours.isAvailableNow, false);
+  });
+
+  it('masque strictement le téléphone d un particulier tout en générant un lien WhatsApp actif sans numéro brut', () => {
+    const propertyFromParticulier = makeProperty({
+      id: 'prop_part_1',
+      userId: 'usr_part_1',
+      advertiserRole: 'user',
+      isIndividualSeller: true,
+      canContactWhatsapp: true,
+      whatsappRedirectUrl: '/api/properties/prop_part_1/whatsapp',
+      agentPhone: '',
+      agentWhatsapp: '',
+      contactPhone: '',
+      contactWhatsapp: '',
+    });
+
+    const particulierUser = {
+      id: 'usr_part_1',
+      name: 'Chantal Ilunga',
+      email: 'chantal@example.cd',
+      phone: '+243 819 555 444',
+      whatsapp: '+243 819 555 444',
+      role: 'user' as const,
+      avatar: '',
+      planId: 'starter',
+    };
+
+    const resolved = resolvePropertyAdvertiser(propertyFromParticulier, {
+      agents: [],
+      agencies: [],
+      allUsers: [particulierUser],
+    });
+
+    assert.equal(resolved.isIndividualSeller, true);
+    assert.equal(resolved.phone, '');
+    assert.equal(resolved.whatsapp, '');
+    assert.equal(resolved.email, '');
+    assert.equal(resolved.showPhoneButton, false);
+    assert.equal(resolved.canContactWhatsapp, true);
+
+    const waUrl = resolved.buildWhatsappContactUrl('Bonjour');
+    assert.ok(waUrl);
+    assert.ok(waUrl!.startsWith('/api/properties/prop_part_1/whatsapp'));
+    assert.equal(waUrl!.includes('819555444'), false);
+    assert.equal(resolved.isAvailableNow, false);
+  });
+
+  it('assainit les URL externes et rejette javascript: ou data:', () => {
+    assert.equal(sanitizeExternalUrl('kinimmo.com'), 'https://kinimmo.com/');
+    assert.equal(sanitizeExternalUrl('https://instagram.com/kinimmo'), 'https://instagram.com/kinimmo');
+    assert.equal(sanitizeExternalUrl('javascript:alert(1)'), '');
+    assert.equal(sanitizeExternalUrl('data:text/html,<script>'), '');
+  });
+});
+
 
 
 

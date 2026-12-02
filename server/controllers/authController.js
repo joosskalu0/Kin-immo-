@@ -15,6 +15,10 @@ const {
   pool
 } = require('../src/infrastructure/container');
 const { extractRequestJwt, extractCookieToken } = require('../middleware/auth');
+const {
+  persistAvatarOrMedia,
+  normalizeNotificationPreferences
+} = require('../utils/profileSanitizers');
 
 const ACCESS_COOKIE_NAME = 'kinimmo_access';
 const CSRF_COOKIE_NAME = 'kinimmo_csrf';
@@ -279,19 +283,91 @@ async function getMe(req, res, next) {
  */
 async function updateProfile(req, res, next) {
   try {
-    const { name, phone, whatsapp, avatar, rccmOrNif, agencyName } = req.body;
+    const body = req.body || {};
+    const {
+      name,
+      phone,
+      whatsapp,
+      avatar,
+      rccmOrNif,
+      agencyName,
+      preferredCommune,
+      notificationPreferences
+    } = body;
 
-    await pool.execute(
-      `UPDATE users
-       SET name = COALESCE(?, name),
-           phone = COALESCE(?, phone),
-           whatsapp = COALESCE(?, whatsapp),
-           avatar = COALESCE(?, avatar),
-           rccm_or_nif = COALESCE(?, rccm_or_nif),
-           agency_name = COALESCE(?, agency_name)
-       WHERE id = ?`,
-      [name || null, phone || null, whatsapp || null, avatar || null, rccmOrNif || null, agencyName || null, req.user.id]
-    );
+    const sets = ['updated_at = NOW()', 'last_active_at = NOW()'];
+    const params = [];
+
+    if (name !== undefined && String(name).trim().length >= 2) {
+      sets.push('name = ?');
+      params.push(String(name).trim());
+    }
+    if (phone !== undefined) {
+      const cleanPhone = String(phone || '').trim();
+      sets.push('phone = ?');
+      params.push(cleanPhone || null);
+    }
+    if (whatsapp !== undefined) {
+      const cleanWa = String(whatsapp || '').trim();
+      sets.push('whatsapp = ?');
+      params.push(cleanWa || null);
+    }
+    if (avatar !== undefined) {
+      const savedAvatar = avatar ? persistAvatarOrMedia(String(avatar), `avatar_${req.user.id}`) : null;
+      sets.push('avatar = ?');
+      params.push(savedAvatar);
+    }
+    if (rccmOrNif !== undefined) {
+      const cleanRccm = String(rccmOrNif || '').trim();
+      sets.push('rccm_or_nif = ?');
+      params.push(cleanRccm || null);
+    }
+    if (agencyName !== undefined) {
+      const cleanAgency = String(agencyName || '').trim();
+      sets.push('agency_name = ?');
+      params.push(cleanAgency || null);
+    }
+    if (preferredCommune !== undefined) {
+      const cleanCommune = String(preferredCommune || '').trim();
+      sets.push('preferred_commune = ?');
+      params.push(cleanCommune || null);
+    }
+    if (notificationPreferences !== undefined) {
+      const normalizedPrefs = notificationPreferences
+        ? normalizeNotificationPreferences(notificationPreferences)
+        : null;
+      sets.push('notification_preferences = ?');
+      params.push(normalizedPrefs ? JSON.stringify(normalizedPrefs) : null);
+    }
+
+    params.push(req.user.id);
+    await pool.execute(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+
+    if (req.user.role === 'agent') {
+      const agentSets = ['updated_at = NOW()', 'last_active_at = NOW()'];
+      const agentParams = [];
+      if (name !== undefined && String(name).trim().length >= 2) {
+        agentSets.push('name = ?');
+        agentParams.push(String(name).trim());
+      }
+      if (phone !== undefined) {
+        agentSets.push('phone = ?');
+        agentParams.push(String(phone || '').trim() || null);
+      }
+      if (whatsapp !== undefined) {
+        agentSets.push('whatsapp = ?');
+        agentParams.push(String(whatsapp || '').trim() || null);
+      }
+      if (avatar !== undefined) {
+        const savedAvatar = avatar ? persistAvatarOrMedia(String(avatar), `avatar_${req.user.id}`) : null;
+        agentSets.push('avatar = ?');
+        agentParams.push(savedAvatar);
+      }
+      if (agentParams.length > 0) {
+        agentParams.push(req.user.id);
+        await pool.execute(`UPDATE agents SET ${agentSets.join(', ')} WHERE user_id = ?`, agentParams).catch(() => {});
+      }
+    }
 
     const updated = await getMeUseCase.execute(req.user.id);
     res.json({

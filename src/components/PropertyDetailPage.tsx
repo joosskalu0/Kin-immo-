@@ -68,7 +68,7 @@ import { generatePropertyPDF, generateSignboardPosterPDF } from '../utils/pdfGen
 import { buildPropertyShareUrl, resolvePropertyBySlugOrId } from '../utils/shareUtils';
 import { dispatchAppNavigate } from '../utils/navigation';
 import { slugifyText } from '../data/contentSeed';
-import { buildWhatsAppUrl, cleanPhoneNumberForTel, cleanPhoneNumberForWhatsApp, copyPhoneNumber } from '../utils/whatsapp';
+import { cleanPhoneNumberForTel, cleanPhoneNumberForWhatsApp, copyPhoneNumber } from '../utils/whatsapp';
 import { resolvePropertyAdvertiser } from '../utils/propertyContact';
 import { ApproximatePropertyMap } from './ApproximatePropertyMap';
 import { MortgageCalculator } from './MortgageCalculator';
@@ -77,6 +77,7 @@ import { ScheduleVisitModal } from './ScheduleVisitModal';
 import { TrustBadge } from './Trust/TrustBadge';
 import { TrustAvailabilityBadge } from './Trust/TrustAvailabilityBadge';
 import { TrustVerificationModal } from './Trust/TrustVerificationModal';
+import { AvatarMedia } from './Profile/AvatarMedia';
 
 interface PropertyDetailPageProps {
   propertyIdOrSlug: string;
@@ -353,6 +354,11 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
     whatsapp: advertiserWhatsapp,
     email: advertiserEmail,
     isVerified: isAdvertiserVerified,
+    isIndividualSeller,
+    showPhoneButton,
+    canContactWhatsapp,
+    buildWhatsappContactUrl,
+    isAvailableNow,
     tenureSourceDate,
   } = advertiserResolution!;
 
@@ -423,13 +429,18 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
     }
   };
 
-  // WhatsApp URL
+  // WhatsApp URL (pour un particulier, passe par la redirection serveur sans numéro brut)
   const waMessage = `Bonjour ${advertiserName}, je vous contacte depuis Kinimmo au sujet de "${property.title}" (${dualPrice.primaryFormatted}) à ${property.commune || property.city || 'Kinshasa'} — ${buildPropertyShareUrl(property)}`;
-  const waUrl = buildWhatsAppUrl(advertiserWhatsapp, waMessage);
+  const waContactUrl = canContactWhatsapp ? buildWhatsappContactUrl(waMessage) : null;
 
   const handleOpenWhatsApp = () => {
     recordPropertyAction(property.id, 'whatsapp');
-    if (typeof window !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    if (
+      !isIndividualSeller &&
+      advertiserWhatsapp &&
+      typeof window !== 'undefined' &&
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    ) {
       try {
         const appScheme = `whatsapp://send?phone=${cleanPhoneNumberForWhatsApp(advertiserWhatsapp)}&text=${encodeURIComponent(waMessage)}`;
         const temp = document.createElement('a');
@@ -447,6 +458,7 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
   };
 
   const handleCall = () => {
+    if (!advertiserPhone) return;
     recordPropertyAction(property.id, 'call');
     copyPhoneNumber(advertiserPhone);
     showToast(`Numéro ${advertiserPhone} copié • Appel en cours`);
@@ -498,7 +510,8 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
     setIsGeneratingPdf(true);
     recordPropertyAction(property.id, 'share');
     try {
-      await generateSignboardPosterPDF(property, shareCanonicalUrl, advertiserWhatsapp || advertiserPhone, 'download');
+      const publicPosterContact = isIndividualSeller ? '' : advertiserWhatsapp || advertiserPhone;
+      await generateSignboardPosterPDF(property, shareCanonicalUrl, publicPosterContact, 'download');
       showToast('Affiche panneau QR « À vendre / À louer » téléchargée en PDF.');
     } finally {
       setIsGeneratingPdf(false);
@@ -529,10 +542,10 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
       propertyId: property.id,
       propertyTitle: property.title,
       agentId: property.agentId,
-      userName: leadName || 'Visiteur Kinimmo',
-      userEmail: leadEmail || 'contact@kinimmo.com',
-      userPhone: leadPhone || '+243 81 000 0000',
-      message: leadMessage,
+      userName: leadName.trim(),
+      userEmail: leadEmail.trim(),
+      userPhone: leadPhone.trim(),
+      message: leadMessage.trim(),
       requestType: 'info',
     });
     recordPropertyAction(property.id, 'lead');
@@ -1361,26 +1374,39 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
 
               {/* Photo, Nom, Agence */}
               <div className="flex items-center gap-3.5">
-                <img
+                <AvatarMedia
                   src={advertiserPhoto}
-                  alt={advertiserName}
-                  className="w-14 h-14 rounded-2xl object-cover border border-slate-200 shrink-0"
+                  name={advertiserName}
+                  shape="rounded"
+                  className="w-14 h-14 border border-slate-200"
+                  textClassName="text-base font-bold"
                 />
                 <div className="min-w-0 flex-1">
                   <h3 className="text-base font-bold text-slate-900 truncate">{advertiserName}</h3>
-                  {(agency?.name || agent?.agencyName || property.agencyName) && (
-                    <p className="text-xs text-slate-600 truncate">
-                      {agency?.name || agent?.agencyName || property.agencyName}
-                    </p>
+                  {isIndividualSeller ? (
+                    <p className="text-xs text-slate-600 truncate">Particulier (téléphone privé)</p>
+                  ) : (
+                    (agency?.name || agent?.agencyName || property.agencyName) && (
+                      <p className="text-xs text-slate-600 truncate">
+                        {agency?.name || agent?.agencyName || property.agencyName}
+                      </p>
+                    )
                   )}
-                  <p
-                    className={`text-xs font-semibold mt-1 flex items-center gap-1 ${
-                      verificationLevel.verified ? 'text-emerald-700' : 'text-slate-600'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{verificationLevel.label}</span>
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 mt-1">
+                    <p
+                      className={`text-xs font-semibold flex items-center gap-1 ${
+                        verificationLevel.verified ? 'text-emerald-700' : 'text-slate-600'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{verificationLevel.label}</span>
+                    </p>
+                    {isAvailableNow && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                        Disponible maintenant
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1482,13 +1508,28 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
                   </button>
                 </form>
               )}
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                <span className="flex items-center gap-1 truncate">
-                  <Mail className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{advertiserEmail}</span>
-                </span>
-                <span className="font-semibold text-slate-700 shrink-0">{advertiserPhone}</span>
-              </div>
+              {isIndividualSeller ? (
+                <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>Numéro privé : contactez cet annonceur via WhatsApp ou le formulaire ci-dessus.</span>
+                </div>
+              ) : (
+                (advertiserEmail || advertiserPhone) && (
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                    {advertiserEmail ? (
+                      <span className="flex items-center gap-1 truncate">
+                        <Mail className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{advertiserEmail}</span>
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+                    {advertiserPhone && (
+                      <span className="font-semibold text-slate-700 shrink-0 tabular-nums">{advertiserPhone}</span>
+                    )}
+                  </div>
+                )
+              )}
             </section>
           </aside>
         </div>
@@ -1565,27 +1606,32 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
       {/* BARRE D'ACTIONS FIXE EN BAS : STRICTEMENT 3 BOUTONS + MENU "..." */}
       <div className="fixed bottom-0 left-0 right-0 z-40 h-[52px] sm:h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 sm:px-6 shadow-lg">
         <div className="max-w-4xl mx-auto h-full flex items-center gap-1.5 sm:gap-3">
-          {/* 1. WhatsApp */}
-          <a
-            href={waUrl}
-            target="_top"
-            onClick={handleOpenWhatsApp}
-            className="flex-1 h-10 sm:h-11 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 px-2 cursor-pointer"
-          >
-            <MessageCircle className="w-4 h-4 shrink-0" />
-            <span>WhatsApp</span>
-          </a>
+          {/* 1. WhatsApp (actif sans numéro brut pour un particulier) */}
+          {canContactWhatsapp && waContactUrl && (
+            <a
+              href={waContactUrl}
+              target={isIndividualSeller ? '_blank' : '_top'}
+              rel={isIndividualSeller ? 'noopener noreferrer' : undefined}
+              onClick={handleOpenWhatsApp}
+              className="flex-1 h-10 sm:h-11 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 px-2 cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>WhatsApp</span>
+            </a>
+          )}
 
-          {/* 2. Appeler */}
-          <a
-            href={`tel:${cleanPhoneNumberForTel(advertiserPhone)}`}
-            target="_top"
-            onClick={handleCall}
-            className="flex-1 h-10 sm:h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 px-2 cursor-pointer"
-          >
-            <Phone className="w-4 h-4 text-emerald-700 shrink-0" />
-            <span>Appeler</span>
-          </a>
+          {/* 2. Appeler — jamais affiché publiquement pour un particulier */}
+          {showPhoneButton && advertiserPhone && (
+            <a
+              href={`tel:${cleanPhoneNumberForTel(advertiserPhone)}`}
+              target="_top"
+              onClick={handleCall}
+              className="flex-1 h-10 sm:h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 px-2 cursor-pointer"
+            >
+              <Phone className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>Appeler</span>
+            </a>
+          )}
 
           {/* 3. Demander une visite */}
           <button

@@ -96,7 +96,10 @@ export const buildPropertyShareUrl = (
   const path = buildPropertyPath(propertyOrId, propertiesList);
   if (typeof window === 'undefined') return path;
   try {
-    return `${window.location.origin}${path}`;
+    const origin = /(?:^|\.)kinimmo\.(?:cd|com)$/i.test(window.location.hostname)
+      ? 'https://kinimmo.com'
+      : window.location.origin;
+    return `${origin}${path}`;
   } catch {
     return path;
   }

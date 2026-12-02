@@ -284,7 +284,10 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const origin = window.location.origin;
+    const rawOrigin = window.location.origin;
+    const origin = /(?:^|\.)kinimmo\.(?:cd|com)$/i.test(window.location.hostname)
+      ? 'https://kinimmo.com'
+      : rawOrigin;
     let canonicalUrl = `${origin}${window.location.pathname || '/'}`;
     let pageTitle = 'Kinimmo - Immobilier à Kinshasa | Trouvez. Vendez. Louez. Gérez.';
     let metaDescription =
@@ -391,6 +394,14 @@ const AppContent: React.FC = () => {
       document.head.appendChild(canonicalLink);
     }
     canonicalLink.setAttribute('href', canonicalUrl);
+
+    let ogUrlMeta = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (!ogUrlMeta) {
+      ogUrlMeta = document.createElement('meta');
+      ogUrlMeta.setAttribute('property', 'og:url');
+      document.head.appendChild(ogUrlMeta);
+    }
+    ogUrlMeta.setAttribute('content', canonicalUrl);
 
     const ogTitle = document.querySelector<HTMLMetaElement>('meta[property="og:title"]');
     if (ogTitle) ogTitle.setAttribute('content', pageTitle);
@@ -657,7 +668,12 @@ const AppContent: React.FC = () => {
 
         {route.tab === 'alerts' && <AlertsPage onNavigatePath={navigateToPath} />}
 
-        {route.tab === 'account' && <AccountPage onNavigatePath={navigateToPath} />}
+        {route.tab === 'account' && (
+          <AccountPage
+            accountSection={route.accountSection}
+            onNavigatePath={navigateToPath}
+          />
+        )}
 
         {route.tab === 'security' && <SecurityPage onNavigatePath={navigateToPath} />}
 

@@ -14,7 +14,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({ onNavigatePath }) => {
   const { compareList, toggleCompare, clearCompare, properties, customFields, cdfExchangeRate } = useApp();
 
   const comparedProperties = properties.filter((p) => compareList.includes(p.id));
-  const shareUrl = typeof window !== 'undefined' ? window.location.href : 'https://kinimmo.cd/comparer';
+  const shareUrl = typeof window !== 'undefined' ? window.location.href : 'https://kinimmo.com/comparer';
 
   return (
     <div className="space-y-4 sm:space-y-6">

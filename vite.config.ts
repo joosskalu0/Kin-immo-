@@ -85,6 +85,8 @@ export default defineConfig(() => {
             /^\/uploads\//,
             /^\/og-images\//,
             /^\/offline\.html$/,
+            /^\/sitemap\.xml$/,
+            /^\/robots\.txt$/,
           ],
           runtimeCaching: [
             {

@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS `users` (
   `subscription_expires_at` TIMESTAMP NULL DEFAULT NULL,
   `trial_ends_at` TIMESTAMP NULL DEFAULT NULL,
   `included_boosts_remaining` INT NOT NULL DEFAULT 0,
+  `preferred_commune` VARCHAR(100) DEFAULT NULL,
+  `notification_preferences` JSON DEFAULT NULL,
+  `last_active_at` TIMESTAMP NULL DEFAULT NULL,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -43,13 +46,17 @@ CREATE TABLE IF NOT EXISTS `agencies` (
   `id` VARCHAR(64) NOT NULL,
   `name` VARCHAR(255) NOT NULL,
   `logo` TEXT DEFAULT NULL,
+  `cover_image` TEXT DEFAULT NULL,
   `address` TEXT DEFAULT NULL,
   `city` VARCHAR(100) NOT NULL DEFAULT 'Kinshasa',
   `commune` VARCHAR(100) DEFAULT NULL,
+  `communes` JSON DEFAULT NULL,
   `phone` VARCHAR(50) DEFAULT NULL,
   `whatsapp` VARCHAR(50) DEFAULT NULL,
-  `email` VARCHAR(255) NOT NULL,
+  `email` VARCHAR(255) DEFAULT NULL,
   `website` VARCHAR(255) DEFAULT NULL,
+  `social_links` JSON DEFAULT NULL,
+  `opening_hours` JSON DEFAULT NULL,
   `manager_name` VARCHAR(255) DEFAULT NULL,
   `rccm` VARCHAR(100) DEFAULT NULL,
   `id_nat` VARCHAR(100) DEFAULT NULL,
@@ -78,19 +85,25 @@ CREATE TABLE IF NOT EXISTS `agents` (
   `id` VARCHAR(64) NOT NULL,
   `user_id` VARCHAR(64) NOT NULL UNIQUE,
   `name` VARCHAR(255) NOT NULL,
-  `title` VARCHAR(255) NOT NULL DEFAULT 'Courtier Immobilier Kinshasa',
-  `email` VARCHAR(255) NOT NULL,
-  `phone` VARCHAR(50) NOT NULL,
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `email` VARCHAR(255) DEFAULT NULL,
+  `phone` VARCHAR(50) DEFAULT NULL,
   `whatsapp` VARCHAR(50) DEFAULT NULL,
   `avatar` TEXT DEFAULT NULL,
   `agency_id` VARCHAR(64) DEFAULT NULL,
+  `agency_name` VARCHAR(255) DEFAULT NULL,
   `bio` TEXT DEFAULT NULL,
   `rating` DECIMAL(3, 2) NOT NULL DEFAULT 5.00,
   `review_count` INT NOT NULL DEFAULT 0,
   `is_verified` BOOLEAN NOT NULL DEFAULT FALSE,
   `is_hidden` BOOLEAN NOT NULL DEFAULT FALSE,
   `specialties` JSON DEFAULT NULL,
+  `operating_communes` JSON DEFAULT NULL,
   `languages` JSON DEFAULT NULL,
+  `experience_years` INT DEFAULT NULL,
+  `professional_card_number` VARCHAR(100) DEFAULT NULL,
+  `availability_schedule` JSON DEFAULT NULL,
+  `last_active_at` TIMESTAMP NULL DEFAULT NULL,
   `identity_doc_type` VARCHAR(100) DEFAULT NULL,
   `identity_doc_number` VARCHAR(100) DEFAULT NULL,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1218,3 +1231,26 @@ CREATE TABLE IF NOT EXISTS `alert_deliveries` (
   CONSTRAINT `fk_alert_deliveries_search` FOREIGN KEY (`saved_search_id`) REFERENCES `saved_searches` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_alert_deliveries_property` FOREIGN KEY (`property_id`) REFERENCES `properties` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ==========================================================
+-- MODULE PROFILS (P1) : UTILISATEUR, AGENT & AGENCE
+-- ==========================================================
+ALTER TABLE `users` ADD COLUMN IF NOT EXISTS `preferred_commune` VARCHAR(100) DEFAULT NULL;
+ALTER TABLE `users` ADD COLUMN IF NOT EXISTS `notification_preferences` JSON DEFAULT NULL;
+ALTER TABLE `users` ADD COLUMN IF NOT EXISTS `last_active_at` TIMESTAMP NULL DEFAULT NULL;
+
+ALTER TABLE `agents` ADD COLUMN IF NOT EXISTS `agency_name` VARCHAR(255) DEFAULT NULL;
+ALTER TABLE `agents` ADD COLUMN IF NOT EXISTS `operating_communes` JSON DEFAULT NULL;
+ALTER TABLE `agents` ADD COLUMN IF NOT EXISTS `experience_years` INT DEFAULT NULL;
+ALTER TABLE `agents` ADD COLUMN IF NOT EXISTS `professional_card_number` VARCHAR(100) DEFAULT NULL;
+ALTER TABLE `agents` ADD COLUMN IF NOT EXISTS `availability_schedule` JSON DEFAULT NULL;
+ALTER TABLE `agents` ADD COLUMN IF NOT EXISTS `last_active_at` TIMESTAMP NULL DEFAULT NULL;
+ALTER TABLE `agents` MODIFY COLUMN `phone` VARCHAR(50) DEFAULT NULL;
+ALTER TABLE `agents` MODIFY COLUMN `email` VARCHAR(255) DEFAULT NULL;
+
+ALTER TABLE `agencies` ADD COLUMN IF NOT EXISTS `cover_image` TEXT DEFAULT NULL;
+ALTER TABLE `agencies` ADD COLUMN IF NOT EXISTS `communes` JSON DEFAULT NULL;
+ALTER TABLE `agencies` ADD COLUMN IF NOT EXISTS `social_links` JSON DEFAULT NULL;
+ALTER TABLE `agencies` ADD COLUMN IF NOT EXISTS `opening_hours` JSON DEFAULT NULL;
+ALTER TABLE `agencies` MODIFY COLUMN `email` VARCHAR(255) DEFAULT NULL;
+

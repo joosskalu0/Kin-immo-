@@ -60,6 +60,25 @@ export interface StoredAccountRecord {
   termsAcceptedAt?: string;
   passwordUpdatedAt?: string;
   kinshasaBadgeVerified?: boolean;
+  preferredCommune?: string;
+  notificationPreferences?: {
+    configured?: boolean;
+    emailAlerts?: boolean;
+    whatsappAlerts?: boolean;
+    inAppAlerts?: boolean;
+    instantAlerts?: boolean;
+    dailyDigest?: boolean;
+    favoriteUpdates?: boolean;
+  };
+  lastActiveAt?: string;
+  title?: string;
+  bio?: string;
+  specialties?: string[];
+  operatingCommunes?: string[];
+  languages?: string[];
+  experienceYears?: number | null;
+  professionalCardNumber?: string;
+  availabilitySchedule?: Record<string, { enabled: boolean; start: string; end: string }>;
   createdAt: string;
 }
 

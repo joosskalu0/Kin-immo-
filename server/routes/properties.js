@@ -35,7 +35,8 @@ const upload = multer({
 
 // Routes publiques
 router.get('/', optionalAuth, propertiesController.getProperties);
-router.get('/:id', propertiesController.getPropertyById);
+router.get('/:id/whatsapp', optionalAuth, propertiesController.redirectPropertyWhatsapp);
+router.get('/:id', optionalAuth, propertiesController.getPropertyById);
 
 // Routes protégées (Création réservée aux agents, agences ou administrateurs)
 router.post('/upload-video', authenticateToken, upload.single('video'), propertiesController.uploadPropertyVideo);

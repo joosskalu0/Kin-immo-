@@ -7,6 +7,9 @@ import { AgencyDashboardView, AgencySectionId } from './AgencyDashboardView';
 import { PaymentReminderBanner } from './PaymentReminderBanner';
 import { EmptyState, PageHeaderBar } from '../StateFeedback';
 import { TrustBadge } from '../Trust/TrustBadge';
+import { AvatarMedia } from '../Profile/AvatarMedia';
+import { ProfileCompletenessChecklist } from '../Profile/ProfileCompletenessChecklist';
+import { computeProfileCompleteness, evaluateAgentAvailability } from '../../utils/profileHelpers';
 import {
   Home,
   Building2,
@@ -104,6 +107,8 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
 }) => {
   const {
     user,
+    agents,
+    agencies,
     properties,
     leads,
     agencyCollaborators,
@@ -227,6 +232,60 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
     { sub: 'transactions', label: 'Transactions', icon: DollarSign, show: isAgency },
   ];
 
+  const matchingAgent =
+    !isAgency
+      ? agents.find((a) => a.id === user.id || a.userId === user.id || a.id === user.agentId)
+      : undefined;
+  const matchingAgency =
+    isAgency
+      ? agencies.find(
+          (ag) =>
+            ag.id === user.agencyId ||
+            ag.id === user.id ||
+            (ag as any).userId === user.id
+        )
+      : undefined;
+
+  const completenessSource = isAgency
+    ? {
+        name: matchingAgency?.name || user.agencyName || user.name,
+        logo: matchingAgency?.logo || user.avatar,
+        coverImage: matchingAgency?.coverImage,
+        address: matchingAgency?.address || user.address,
+        communes: matchingAgency?.communes,
+        commune: matchingAgency?.commune,
+        phone: matchingAgency?.phone || user.phone,
+        whatsapp: matchingAgency?.whatsapp || user.whatsapp,
+        email: matchingAgency?.email || user.email,
+        rccm: matchingAgency?.rccm || user.rccmOrNif,
+        nif: matchingAgency?.nif,
+        website: matchingAgency?.website || user.website,
+        socialLinks: matchingAgency?.socialLinks,
+        description: matchingAgency?.description,
+        openingHours: matchingAgency?.openingHours,
+      }
+    : {
+        ...user,
+        ...matchingAgent,
+        name: matchingAgent?.name || user.name,
+        avatar: matchingAgent?.avatar || user.avatar,
+        phone: matchingAgent?.phone || user.phone,
+        whatsapp: matchingAgent?.whatsapp || user.whatsapp,
+        preferredCommune: matchingAgent?.preferredCommune || user.preferredCommune,
+        notificationPreferences:
+          matchingAgent?.notificationPreferences || user.notificationPreferences,
+        agencyId: matchingAgent?.agencyId || user.agencyId,
+        agencyName: matchingAgent?.agencyName || user.agencyName,
+      };
+
+  const profileCompleteness = computeProfileCompleteness(user.role, completenessSource);
+  const agentAvailability = !isAgency
+    ? evaluateAgentAvailability(
+        matchingAgent?.availabilitySchedule || user.availabilitySchedule,
+        matchingAgent?.lastActiveAt || user.lastActiveAt
+      )
+    : null;
+
   const activeSubMeta = proSubSection ? SUB_SECTION_META[proSubSection] : undefined;
 
   return (
@@ -234,25 +293,53 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       {/* MENU LATÉRAL PERSISTANT SUR ORDINATEUR (8.2) */}
       <aside className="hidden lg:flex flex-col w-64 shrink-0 bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs sticky top-20 space-y-4">
         {/* Identité Pro */}
-        <div className="pb-3 border-b border-slate-100 space-y-2">
+        <div className="pb-3 border-b border-slate-100 space-y-2.5">
           <div className="flex items-center gap-2.5">
-            <img
-              src={
-                user.avatar ||
-                'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80'
-              }
+            <AvatarMedia
+              src={isAgency ? matchingAgency?.logo || user.avatar : matchingAgent?.avatar || user.avatar}
+              name={isAgency ? matchingAgency?.name || user.agencyName || user.name : user.name}
               alt={user.name}
-              className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
+              shape="rounded"
+              className="w-10 h-10 border border-slate-200"
+              textClassName="text-xs font-extrabold"
             />
             <div className="min-w-0">
               <p className="text-sm font-extrabold text-slate-900 truncate">
-                {isAgency ? user.agencyName || user.name : user.name}
+                {isAgency ? matchingAgency?.name || user.agencyName || user.name : user.name}
               </p>
               <span className="text-[11px] font-bold text-[#1D4ED8] block">
                 {isAgency ? 'Espace Agence' : 'Espace Agent Pro'}
               </span>
             </div>
           </div>
+
+          {!isAgency && agentAvailability && (
+            <div
+              className={`text-[11px] font-semibold ${
+                agentAvailability.isAvailableNow ? 'text-emerald-700' : 'text-slate-500'
+              }`}
+            >
+              {agentAvailability.isAvailableNow ? 'Disponible maintenant' : 'Hors ligne ou hors horaires'}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onNavigatePath('/pro/plus/profil')}
+            className="w-full text-left p-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 mb-1">
+              <span>Profil complété</span>
+              <span className="tabular-nums text-emerald-700">{profileCompleteness.percentage}%</span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-emerald-600 rounded-full transition-all"
+                style={{ width: `${profileCompleteness.percentage}%` }}
+              />
+            </div>
+          </button>
+
           <TrustBadge
             status={user.trust_status || 'unverified'}
             level={user.trust_level}
@@ -388,6 +475,19 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                 <span>Publier une annonce</span>
               </button>
             </div>
+
+            {/* Checklist de démarrage & complétude du profil */}
+            <ProfileCompletenessChecklist
+              result={profileCompleteness}
+              title={isAgency ? 'Checklist de démarrage Agence' : 'Checklist de démarrage Agent'}
+              subtitle={
+                isAgency
+                  ? 'Renseignez les coordonnées légales, le logo, les communes et les horaires de votre agence.'
+                  : 'Complétez votre fiche publique, vos communes d’activité et vos horaires pour activer le badge « Disponible maintenant ».'
+              }
+              onNavigate={onNavigatePath}
+              actionLabel="Compléter mon profil"
+            />
 
             {/* 4 KPIs Aujourd'hui */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

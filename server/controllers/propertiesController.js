@@ -47,7 +47,19 @@ function pickFirstNonEmpty(...values) {
   return undefined;
 }
 
-function buildPublisherFields(row) {
+const { buildWhatsappUrl } = require('../utils/profileSanitizers');
+
+function buildPublisherFields(row, currentUser = null) {
+  const advertiserRole = String(row.advertiser_role || '').trim().toLowerCase() || (row.agency_id ? 'agency' : 'agent');
+  const isIndividualSeller = (advertiserRole === 'user' || advertiserRole === 'owner') && !row.agency_id;
+  const isOwnerOrAdmin = Boolean(
+    currentUser &&
+      (currentUser.role === 'admin' ||
+        currentUser.role === 'super_admin' ||
+        currentUser.id === row.agent_id ||
+        (currentUser.agency_id && currentUser.agency_id === row.agency_id))
+  );
+
   const agentName = pickFirstNonEmpty(
     row.agent_user_name,
     row.agent_profile_name,
@@ -55,13 +67,13 @@ function buildPublisherFields(row) {
     row.agency_manager_name,
     row.agency_title
   );
-  const agentPhone = pickFirstNonEmpty(
+  const rawAgentPhone = pickFirstNonEmpty(
     row.agent_user_phone,
     row.agent_profile_phone,
     row.agent_phone,
     row.agency_phone
   );
-  const agentWhatsapp = pickFirstNonEmpty(
+  const rawAgentWhatsapp = pickFirstNonEmpty(
     row.agent_user_whatsapp,
     row.agent_profile_whatsapp,
     row.agent_whatsapp,
@@ -71,7 +83,7 @@ function buildPublisherFields(row) {
     row.agency_whatsapp,
     row.agency_phone
   );
-  const agentEmail = pickFirstNonEmpty(
+  const rawAgentEmail = pickFirstNonEmpty(
     row.agent_user_email,
     row.agent_profile_email,
     row.agent_email,
@@ -84,6 +96,12 @@ function buildPublisherFields(row) {
     row.agency_logo
   );
 
+  const shouldHidePrivatePhone = isIndividualSeller && !isOwnerOrAdmin;
+  const agentLastActiveRaw = row.agent_last_active_at || row.user_last_active_at || null;
+  const agentLastActiveAt = agentLastActiveRaw ? new Date(agentLastActiveRaw).toISOString() : undefined;
+  const agentAvailabilitySchedule = parseJsonSafe(row.agent_availability_schedule, undefined);
+  const canContactWhatsapp = Boolean(rawAgentWhatsapp || rawAgentPhone);
+
   return {
     agencyName: row.agency_title || undefined,
     agencyLogo: row.agency_logo || undefined,
@@ -91,15 +109,21 @@ function buildPublisherFields(row) {
     agencyWhatsapp: row.agency_whatsapp || undefined,
     agencyEmail: row.agency_email || undefined,
     agentName,
-    agentPhone,
-    agentWhatsapp,
-    agentEmail,
+    agentPhone: shouldHidePrivatePhone ? undefined : rawAgentPhone,
+    agentWhatsapp: shouldHidePrivatePhone ? undefined : rawAgentWhatsapp,
+    agentEmail: shouldHidePrivatePhone ? undefined : rawAgentEmail,
     agentAvatar,
     agentVerified: Boolean(row.agent_user_verified || row.agent_profile_verified || row.agency_verified),
     agentCreatedAt: row.agent_user_created_at || undefined,
-    contactPhone: agentPhone,
-    contactWhatsapp: agentWhatsapp,
-    contactEmail: agentEmail,
+    agentLastActiveAt,
+    agentAvailabilitySchedule,
+    advertiserRole,
+    isIndividualSeller,
+    canContactWhatsapp,
+    whatsappRedirectUrl: canContactWhatsapp ? `/api/properties/${row.id}/whatsapp` : undefined,
+    contactPhone: shouldHidePrivatePhone ? undefined : rawAgentPhone,
+    contactWhatsapp: shouldHidePrivatePhone ? undefined : rawAgentWhatsapp,
+    contactEmail: shouldHidePrivatePhone ? undefined : rawAgentEmail,
   };
 }
 
@@ -384,8 +408,10 @@ async function getProperties(req, res, next) {
       SELECT p.*,
              u.name as agent_user_name, u.email as agent_user_email, u.phone as agent_user_phone, u.whatsapp as agent_user_whatsapp,
              u.avatar as agent_user_avatar, u.is_verified as agent_user_verified, u.created_at as agent_user_created_at,
+             u.role as advertiser_role, u.last_active_at as user_last_active_at,
              a.name as agent_profile_name, a.email as agent_profile_email, a.phone as agent_profile_phone, a.whatsapp as agent_profile_whatsapp,
              a.avatar as agent_profile_avatar, a.is_verified as agent_profile_verified,
+             a.last_active_at as agent_last_active_at, a.availability_schedule as agent_availability_schedule,
              ag.name as agency_title, ag.logo as agency_logo, ag.phone as agency_phone, ag.whatsapp as agency_whatsapp,
              ag.email as agency_email, ag.manager_name as agency_manager_name, ag.is_verified as agency_verified
       FROM properties p
@@ -482,7 +508,7 @@ async function getProperties(req, res, next) {
     const formatted = rows.map((row) => {
       const imgs = imagesByPropId.get(row.id) || [];
       const hydrated = hydrateMediaFromRow(row, imgs, videoModMap, req.user);
-      const publisher = buildPublisherFields(row);
+      const publisher = buildPublisherFields(row, req.user);
       return {
         id: row.id,
         title: row.title,
@@ -552,8 +578,10 @@ async function getPropertyById(req, res, next) {
       `SELECT p.*,
               u.name as agent_user_name, u.email as agent_user_email, u.phone as agent_user_phone, u.whatsapp as agent_user_whatsapp,
               u.avatar as agent_user_avatar, u.is_verified as agent_user_verified, u.created_at as agent_user_created_at,
+              u.role as advertiser_role, u.last_active_at as user_last_active_at,
               a.name as agent_profile_name, a.email as agent_profile_email, a.phone as agent_profile_phone, a.whatsapp as agent_profile_whatsapp,
               a.avatar as agent_profile_avatar, a.is_verified as agent_profile_verified,
+              a.last_active_at as agent_last_active_at, a.availability_schedule as agent_availability_schedule,
               ag.name as agency_title, ag.logo as agency_logo, ag.phone as agency_phone, ag.whatsapp as agency_whatsapp,
               ag.email as agency_email, ag.manager_name as agency_manager_name, ag.is_verified as agency_verified
        FROM properties p
@@ -587,7 +615,7 @@ async function getPropertyById(req, res, next) {
     await pool.execute('UPDATE properties SET views_count = views_count + 1 WHERE id = ?', [id]);
 
     const hydrated = hydrateMediaFromRow(row, images, videoModMap, req.user);
-    const publisher = buildPublisherFields(row);
+    const publisher = buildPublisherFields(row, req.user);
 
     const property = {
       id: row.id,
@@ -1331,9 +1359,58 @@ async function uploadPropertyVideo(req, res, next) {
   }
 }
 
+/**
+ * Redirection WhatsApp sécurisée sans exposer le numéro brut d'un particulier dans les réponses publiques
+ * GET /api/properties/:id/whatsapp
+ */
+async function redirectPropertyWhatsapp(req, res, next) {
+  try {
+    const { id } = req.params;
+    const [rows] = await pool.execute(
+      `SELECT p.id, p.title, p.commune, p.published, p.agent_id, p.agency_id,
+              u.phone as user_phone, u.whatsapp as user_whatsapp,
+              a.phone as agent_phone, a.whatsapp as agent_whatsapp,
+              ag.phone as agency_phone, ag.whatsapp as agency_whatsapp
+       FROM properties p
+       LEFT JOIN users u ON p.agent_id = u.id
+       LEFT JOIN agents a ON a.user_id = p.agent_id
+       LEFT JOIN agencies ag ON p.agency_id = ag.id
+       WHERE p.id = ? LIMIT 1`,
+      [id]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Propriété introuvable.' });
+    }
+    const row = rows[0];
+    const isOwnerOrAdmin = Boolean(
+      req.user && (req.user.role === 'admin' || req.user.id === row.agent_id || (req.user.agency_id && req.user.agency_id === row.agency_id))
+    );
+    if (!row.published && !isOwnerOrAdmin) {
+      return res.status(404).json({ success: false, message: 'Annonce indisponible.' });
+    }
+    const rawWa = pickFirstNonEmpty(
+      row.user_whatsapp,
+      row.agent_whatsapp,
+      row.agency_whatsapp,
+      row.user_phone,
+      row.agent_phone,
+      row.agency_phone
+    );
+    const message = `Bonjour, je suis intéressé par le bien "${row.title}" (${row.commune || 'Kinshasa'}) vu sur Kinimmo.`;
+    const waUrl = buildWhatsappUrl(rawWa, message);
+    if (!waUrl) {
+      return res.status(404).json({ success: false, message: 'Contact WhatsApp indisponible pour cette annonce.' });
+    }
+    return res.redirect(302, waUrl);
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getProperties,
   getPropertyById,
+  redirectPropertyWhatsapp,
   createProperty,
   updateProperty,
   deleteProperty,

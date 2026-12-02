@@ -46,14 +46,10 @@ import {
 import { ScheduleVisitModal } from './ScheduleVisitModal';
 import { TrustBadge } from './Trust/TrustBadge';
 import { TrustAvailabilityBadge } from './Trust/TrustAvailabilityBadge';
+import { AvatarMedia } from './Profile/AvatarMedia';
 import {
-  buildWhatsAppUrl,
-  openWhatsApp,
   cleanPhoneNumberForTel,
-  cleanPhoneNumberForWhatsApp,
   copyPhoneNumber,
-  triggerPhoneCall,
-  isMobileDevice
 } from '../utils/whatsapp';
 
 interface PropertyCardProps {
@@ -72,6 +68,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({ property, onShare })
     setActivePropertyModalId,
     agents,
     agencies,
+    allUsers,
     customFields,
     user,
     recordPropertyAction,
@@ -94,7 +91,6 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({ property, onShare })
   const labels = Array.isArray(property.labels) ? property.labels : [];
   const boostDisplay = getActiveBoostDisplay(property);
 
-  const { allUsers } = useApp();
   const advertiser = resolvePropertyAdvertiser(property, { agents, agencies, allUsers });
   const { agent, agency } = advertiser;
 
@@ -487,67 +483,83 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({ property, onShare })
         {/* Footer: Agent & Action */}
         <div className="pt-2 flex items-center justify-between border-t border-slate-200 text-xs gap-2">
           {agent ? (
-            <div className="flex items-center gap-1.5 truncate">
+            <div className="flex items-center gap-2 min-w-0">
               <div className="relative shrink-0">
-                <img
-                  src={resolveMediaUrl(agent.avatar) || agent.avatar}
-                  alt={agent.name}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  className="w-6 h-6 rounded-full object-cover ring-1 ring-emerald-500/40"
+                <AvatarMedia
+                  src={agent.avatar || advertiser.photo}
+                  name={agent.name}
+                  shape="circle"
+                  className="w-7 h-7 ring-1 ring-emerald-500/40"
+                  textClassName="text-[10px] font-bold"
                 />
                 {(agent.isVerified || agent.verificationStatus === 'verified') && (
                   <ShieldCheck className="w-3 h-3 text-emerald-600 absolute -bottom-0.5 -right-0.5 bg-white rounded-full" />
                 )}
               </div>
-              <span className="text-slate-900 text-xs font-bold truncate max-w-[100px] sm:max-w-[130px] flex items-center gap-1">
-                {agent.name}
-                {(agent.isVerified || agent.verificationStatus === 'verified') && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold border border-emerald-200 shrink-0">
-                    Vérifié
-                  </span>
-                )}
-              </span>
-            </div>
-          ) : agency ? (
-            <div className="flex items-center gap-1.5 truncate">
-              <div className="relative shrink-0">
-                {agency.logo ? (
-                  <img
-                    src={resolveMediaUrl(agency.logo) || agency.logo}
-                    alt={agency.name}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    className="w-7 h-7 rounded-full object-cover ring-1 ring-emerald-600/40"
-                  />
-                ) : (
-                  <div className="w-7 h-7 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs">
-                    <Building2 className="w-4 h-4 text-emerald-700" />
-                  </div>
+              <div className="min-w-0">
+                <div className="text-slate-900 text-xs font-bold truncate max-w-[130px] flex items-center gap-1">
+                  <span className="truncate">{agent.name}</span>
+                  {(agent.isVerified || agent.verificationStatus === 'verified') && (
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-label="Agent vérifié" />
+                  )}
+                </div>
+                {advertiser.isAvailableNow && (
+                  <p className="text-[10px] font-bold text-emerald-700 leading-tight truncate">
+                    Disponible maintenant
+                  </p>
                 )}
               </div>
-              <span className="text-slate-900 text-xs font-bold truncate max-w-[100px] sm:max-w-[130px]">
+            </div>
+          ) : agency ? (
+            <div className="flex items-center gap-2 min-w-0">
+              <AvatarMedia
+                src={agency.logo || advertiser.photo}
+                name={agency.name}
+                shape="circle"
+                className="w-7 h-7 ring-1 ring-emerald-600/40"
+                textClassName="text-[10px] font-bold"
+              />
+              <span className="text-slate-900 text-xs font-bold truncate max-w-[130px]">
                 {agency.name}
               </span>
             </div>
+          ) : advertiser.isIndividualSeller ? (
+            <div className="flex items-center gap-2 min-w-0">
+              <AvatarMedia
+                src={advertiser.photo}
+                name={advertiser.name}
+                shape="circle"
+                className="w-7 h-7 border border-slate-200"
+                textClassName="text-[10px] font-bold"
+              />
+              <div className="min-w-0">
+                <span className="text-slate-900 text-xs font-bold truncate block max-w-[130px]">
+                  {advertiser.name}
+                </span>
+                <span className="text-[10px] text-slate-500 block leading-tight">
+                  Particulier
+                </span>
+              </div>
+            </div>
           ) : (
-            <span className="text-xs font-medium text-slate-500">Kin Immobilier</span>
+            <span className="text-xs font-medium text-slate-500 truncate">{advertiser.name || 'Kinimmo'}</span>
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Quick WhatsApp button for Agent */}
+            {/* Quick WhatsApp button (lien actif sans numéro brut pour les particuliers) */}
             {(() => {
-              const targetPhone = advertiser.whatsapp;
               const contactName = advertiser.name;
               const message = `Bonjour ${contactName}, je suis intéressé(e) par votre bien "${property.title}" (${formattedPrice}) sur Kinshasa Immobilier (Réf: ${property.id}).`;
-              const waUrl = buildWhatsAppUrl(targetPhone, message);
+              const waHref = advertiser.canContactWhatsapp
+                ? advertiser.buildWhatsappContactUrl(message)
+                : null;
+              if (!waHref) return null;
 
               return (
                 <a
-                  href={waUrl}
-                  target="_top"
+                  href={waHref}
+                  target={advertiser.isIndividualSeller ? '_blank' : '_top'}
+                  rel={advertiser.isIndividualSeller ? 'noopener noreferrer' : undefined}
                   onClick={(e) => {
                     e.stopPropagation();
                     recordPropertyAction(property.id, 'whatsapp');
@@ -561,8 +573,8 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({ property, onShare })
               );
             })()}
 
-            {/* Quick Phone Call button */}
-            {advertiser.phone && (
+            {/* Quick Phone Call button — jamais affiché pour un particulier */}
+            {advertiser.showPhoneButton && advertiser.phone && (
               <a
                 href={`tel:${cleanPhoneNumberForTel(advertiser.phone)}`}
                 target="_top"

@@ -98,6 +98,18 @@ export function mapMysqlRowToAccountRecord(row: Record<string, any>): StoredAcco
         : undefined,
     phoneVerified: row.phone_verified !== undefined ? Boolean(row.phone_verified) : undefined,
     kinshasaBadgeVerified: Boolean(row.kinshasa_badge_verified),
+    preferredCommune: row.preferred_commune ? String(row.preferred_commune) : undefined,
+    notificationPreferences: (() => {
+      if (!row.notification_preferences) return undefined;
+      try {
+        return typeof row.notification_preferences === 'string'
+          ? JSON.parse(row.notification_preferences)
+          : row.notification_preferences;
+      } catch {
+        return undefined;
+      }
+    })(),
+    lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : undefined,
     createdAt,
   };
 }
@@ -250,9 +262,9 @@ export async function insertMysqlUser(record: StoredAccountRecord): Promise<void
           record.id,
           record.name,
           emailVal,
-          record.phone || '',
-          record.whatsapp || record.phone || '',
-          'Courtier Immobilier Kinshasa',
+          record.phone || null,
+          record.whatsapp || record.phone || null,
+          '',
         ]
       );
     } else if (record.role === 'agency') {
@@ -264,8 +276,8 @@ export async function insertMysqlUser(record: StoredAccountRecord): Promise<void
           agencyId,
           record.agencyName || record.name,
           emailVal,
-          record.phone || '',
-          record.whatsapp || record.phone || '',
+          record.phone || null,
+          record.whatsapp || record.phone || null,
           record.id,
         ]
       );
@@ -295,28 +307,211 @@ export async function updateMysqlUserProfile(
   const pool = getMysqlPool();
   if (!pool || !id) return;
   try {
-    await pool.execute(
-      `UPDATE users
-       SET name = COALESCE(?, name),
-           phone = COALESCE(?, phone),
-           whatsapp = COALESCE(?, whatsapp),
-           avatar = COALESCE(?, avatar),
-           rccm_or_nif = COALESCE(?, rccm_or_nif),
-           agency_name = COALESCE(?, agency_name),
-           updated_at = NOW()
-       WHERE id = ?`,
-      [
-        updates.name ?? null,
-        updates.phone ?? null,
-        updates.whatsapp ?? null,
-        updates.avatar ?? null,
-        updates.rccmOrNif ?? null,
-        updates.agencyName ?? null,
-        id,
-      ]
-    );
+    const sets: string[] = ['updated_at = NOW()', 'last_active_at = NOW()'];
+    const params: any[] = [];
+
+    if (updates.name !== undefined) {
+      sets.push('name = ?');
+      params.push(updates.name || null);
+    }
+    if (updates.phone !== undefined) {
+      sets.push('phone = ?');
+      params.push(updates.phone || null);
+    }
+    if (updates.whatsapp !== undefined) {
+      sets.push('whatsapp = ?');
+      params.push(updates.whatsapp || null);
+    }
+    if (updates.avatar !== undefined) {
+      sets.push('avatar = ?');
+      params.push(updates.avatar || null);
+    }
+    if (updates.rccmOrNif !== undefined) {
+      sets.push('rccm_or_nif = ?');
+      params.push(updates.rccmOrNif || null);
+    }
+    if (updates.agencyId !== undefined) {
+      sets.push('agency_id = ?');
+      params.push(updates.agencyId || null);
+    }
+    if (updates.agencyName !== undefined) {
+      sets.push('agency_name = ?');
+      params.push(updates.agencyName || null);
+    }
+    if (updates.preferredCommune !== undefined) {
+      sets.push('preferred_commune = ?');
+      params.push(updates.preferredCommune || null);
+    }
+    if (updates.notificationPreferences !== undefined) {
+      sets.push('notification_preferences = ?');
+      params.push(updates.notificationPreferences ? JSON.stringify(updates.notificationPreferences) : null);
+    }
+
+    params.push(id);
+    await pool.execute(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
   } catch (err: any) {
     console.warn('[MySQL Auth Bridge] Mise à jour profil MySQL échouée:', err?.message || err);
+  }
+}
+
+export async function touchMysqlUserActivity(id: string): Promise<void> {
+  const pool = getMysqlPool();
+  if (!pool || !id) return;
+  try {
+    await pool.execute('UPDATE users SET last_active_at = NOW() WHERE id = ?', [id]);
+    await pool.execute('UPDATE agents SET last_active_at = NOW() WHERE user_id = ?', [id]);
+  } catch {}
+}
+
+export async function updateMysqlAgentProfile(
+  userId: string,
+  updates: Record<string, any>
+): Promise<void> {
+  const pool = getMysqlPool();
+  if (!pool || !userId) return;
+  try {
+    const [existing] = await pool.execute<RowDataPacket[]>(
+      'SELECT id FROM agents WHERE user_id = ? LIMIT 1',
+      [userId]
+    );
+    if (!existing || existing.length === 0) {
+      await pool.execute(
+        `INSERT INTO agents (
+          id, user_id, name, title, email, phone, whatsapp, avatar,
+          agency_id, agency_name, bio, specialties, operating_communes,
+          languages, experience_years, professional_card_number,
+          availability_schedule, last_active_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [
+          `agent_${Date.now()}`,
+          userId,
+          updates.name || '',
+          updates.title || '',
+          updates.email || null,
+          updates.phone || null,
+          updates.whatsapp || null,
+          updates.avatar || null,
+          updates.agencyId || null,
+          updates.agencyName || null,
+          updates.bio || null,
+          updates.specialties ? JSON.stringify(updates.specialties) : null,
+          updates.operatingCommunes ? JSON.stringify(updates.operatingCommunes) : null,
+          updates.languages ? JSON.stringify(updates.languages) : null,
+          updates.experienceYears ?? null,
+          updates.professionalCardNumber || null,
+          updates.availabilitySchedule ? JSON.stringify(updates.availabilitySchedule) : null,
+        ]
+      );
+      return;
+    }
+
+    const sets: string[] = ['updated_at = NOW()', 'last_active_at = NOW()'];
+    const params: any[] = [];
+    const mapFields: Array<[string, string, (v: any) => any]> = [
+      ['name', 'name', (v) => v || null],
+      ['title', 'title', (v) => v || ''],
+      ['email', 'email', (v) => v || null],
+      ['phone', 'phone', (v) => v || null],
+      ['whatsapp', 'whatsapp', (v) => v || null],
+      ['avatar', 'avatar', (v) => v || null],
+      ['agencyId', 'agency_id', (v) => v || null],
+      ['agencyName', 'agency_name', (v) => v || null],
+      ['bio', 'bio', (v) => v || null],
+      ['specialties', 'specialties', (v) => (v ? JSON.stringify(v) : null)],
+      ['operatingCommunes', 'operating_communes', (v) => (v ? JSON.stringify(v) : null)],
+      ['languages', 'languages', (v) => (v ? JSON.stringify(v) : null)],
+      ['experienceYears', 'experience_years', (v) => (v === null || v === undefined ? null : Number(v))],
+      ['professionalCardNumber', 'professional_card_number', (v) => v || null],
+      ['availabilitySchedule', 'availability_schedule', (v) => (v ? JSON.stringify(v) : null)],
+    ];
+    for (const [key, col, fmt] of mapFields) {
+      if (updates[key] !== undefined) {
+        sets.push(`${col} = ?`);
+        params.push(fmt(updates[key]));
+      }
+    }
+    params.push(userId);
+    await pool.execute(`UPDATE agents SET ${sets.join(', ')} WHERE user_id = ?`, params);
+  } catch (err: any) {
+    console.warn('[MySQL Auth Bridge] Mise à jour agent MySQL échouée:', err?.message || err);
+  }
+}
+
+export async function updateMysqlAgencyProfile(
+  agencyId: string,
+  ownerUserId: string,
+  updates: Record<string, any>
+): Promise<void> {
+  const pool = getMysqlPool();
+  if (!pool || !agencyId) return;
+  try {
+    const [existing] = await pool.execute<RowDataPacket[]>(
+      'SELECT id FROM agencies WHERE id = ? LIMIT 1',
+      [agencyId]
+    );
+    const communesList = Array.isArray(updates.communes) ? updates.communes : [];
+    const primaryCommune = updates.commune || communesList[0] || null;
+    if (!existing || existing.length === 0) {
+      await pool.execute(
+        `INSERT INTO agencies (
+          id, name, logo, cover_image, address, city, commune, communes,
+          phone, whatsapp, email, website, social_links, opening_hours,
+          manager_name, rccm, nif, description, owner_user_id
+        ) VALUES (?, ?, ?, ?, ?, 'Kinshasa', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          agencyId,
+          updates.name || '',
+          updates.logo || null,
+          updates.coverImage || null,
+          updates.address || null,
+          primaryCommune,
+          communesList.length > 0 ? JSON.stringify(communesList) : null,
+          updates.phone || null,
+          updates.whatsapp || null,
+          updates.email || null,
+          updates.website || null,
+          updates.socialLinks ? JSON.stringify(updates.socialLinks) : null,
+          updates.openingHours ? JSON.stringify(updates.openingHours) : null,
+          updates.managerName || null,
+          updates.rccm || null,
+          updates.nif || null,
+          updates.description || null,
+          ownerUserId || null,
+        ]
+      );
+      return;
+    }
+
+    const sets: string[] = ['updated_at = NOW()'];
+    const params: any[] = [];
+    const mapFields: Array<[string, string, (v: any) => any]> = [
+      ['name', 'name', (v) => v || ''],
+      ['logo', 'logo', (v) => v || null],
+      ['coverImage', 'cover_image', (v) => v || null],
+      ['address', 'address', (v) => v || null],
+      ['commune', 'commune', (v) => v || null],
+      ['communes', 'communes', (v) => (v ? JSON.stringify(v) : null)],
+      ['phone', 'phone', (v) => v || null],
+      ['whatsapp', 'whatsapp', (v) => v || null],
+      ['email', 'email', (v) => v || null],
+      ['website', 'website', (v) => v || null],
+      ['socialLinks', 'social_links', (v) => (v ? JSON.stringify(v) : null)],
+      ['openingHours', 'opening_hours', (v) => (v ? JSON.stringify(v) : null)],
+      ['managerName', 'manager_name', (v) => v || null],
+      ['rccm', 'rccm', (v) => v || null],
+      ['nif', 'nif', (v) => v || null],
+      ['description', 'description', (v) => v || null],
+    ];
+    for (const [key, col, fmt] of mapFields) {
+      if (updates[key] !== undefined) {
+        sets.push(`${col} = ?`);
+        params.push(fmt(updates[key]));
+      }
+    }
+    params.push(agencyId);
+    await pool.execute(`UPDATE agencies SET ${sets.join(', ')} WHERE id = ?`, params);
+  } catch (err: any) {
+    console.warn('[MySQL Auth Bridge] Mise à jour agence MySQL échouée:', err?.message || err);
   }
 }
 

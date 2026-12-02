@@ -124,6 +124,10 @@ interface AppContextType {
   deleteUser: (id: string) => void;
   allUsers: User[];
   logOut: () => Promise<void>;
+  saveUserProfile: (payload: Partial<User>) => Promise<{ success: boolean; message?: string; user?: User }>;
+  saveAgentProfile: (payload: Record<string, any>) => Promise<{ success: boolean; message?: string; agent?: Agent; user?: User }>;
+  saveAgencyProfile: (agencyId: string, payload: Record<string, any>) => Promise<{ success: boolean; message?: string; agency?: Agency }>;
+  refreshAgentsAndAgencies: () => Promise<void>;
 
   // Invitation link support for agents & agencies
   invitedRole: 'agent' | 'agency' | null;
@@ -1395,21 +1399,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }).catch(() => {});
 
-    // Synchronize agencies from MySQL API backend
+    // Synchronize agencies from MySQL API backend (aucune valeur de démonstration par défaut)
+    const sanitizeAgency = (a: any): Agency => ({
+      ...a,
+      name: a.name || a.agencyName || '',
+      logo: a.logo || '',
+      coverImage: a.coverImage || '',
+      address: a.address || '',
+      city: a.city || 'Kinshasa',
+      commune: a.commune || (Array.isArray(a.communes) && a.communes[0]) || '',
+      communes: Array.isArray(a.communes) ? a.communes : (a.commune ? [a.commune] : []),
+      phone: a.phone || '',
+      whatsapp: a.whatsapp || '',
+      email: a.email || '',
+      rccm: a.rccm || '',
+      nif: a.nif || '',
+      website: a.website || '',
+      socialLinks: a.socialLinks || {},
+      openingHours: a.openingHours || undefined,
+      description: a.description || '',
+      specialties: Array.isArray(a.specialties) ? a.specialties : [],
+      agentsCount: typeof a.agentsCount === 'number' ? a.agentsCount : 0,
+    });
+
+    const sanitizeAgent = (a: any): Agent => ({
+      ...a,
+      name: a.name || '',
+      title: a.title || '',
+      avatar: a.avatar || '',
+      phone: a.phone || '',
+      whatsapp: a.whatsapp || '',
+      email: a.email || '',
+      preferredCommune: a.preferredCommune || '',
+      bio: a.bio || '',
+      rating: typeof a.rating === 'number' ? a.rating : 0,
+      reviewCount: typeof a.reviewCount === 'number' ? a.reviewCount : 0,
+      specialties: Array.isArray(a.specialties) ? a.specialties : [],
+      operatingCommunes: Array.isArray(a.operatingCommunes) ? a.operatingCommunes : [],
+      languages: Array.isArray(a.languages) ? a.languages : [],
+      experienceYears:
+        a.experienceYears !== undefined && a.experienceYears !== null && a.experienceYears !== ''
+          ? Number(a.experienceYears)
+          : undefined,
+      professionalCardNumber: a.professionalCardNumber || '',
+      agencyId: a.agencyId || undefined,
+      agencyName: a.agencyName || '',
+      availabilitySchedule: a.availabilitySchedule || undefined,
+      lastActiveAt: a.lastActiveAt || undefined,
+    });
+
     mysqlApi.getAgencies().then((res) => {
-      if (res && res.success && Array.isArray(res.agencies) && res.agencies.length > 0) {
-        const sanitizeAgency = (a: any): Agency => ({
-          ...a,
-          name: a.name || a.agencyName || 'Agence Immobilière',
-          logo: a.logo || a.avatar || 'https://images.unsplash.com/photo-1560518883-ce09059eeffa?w=300&auto=format&fit=crop&q=80',
-          address: a.address || 'Kinshasa, RDC',
-          city: a.city || 'Kinshasa',
-          phone: a.phone || '+243 81 000 00 00',
-          whatsapp: a.whatsapp || a.phone || '+243 81 000 00 00',
-          description: a.description || 'Agence immobilière partenaire à Kinshasa.',
-          specialties: Array.isArray(a.specialties) ? a.specialties : ['Achat & Vente', 'Location', 'Conseil'],
-          agentsCount: typeof a.agentsCount === 'number' ? a.agentsCount : 1,
-        });
+      if (res && res.success && Array.isArray(res.agencies)) {
         setAgencies((prev) => {
           const map = new Map<string, Agency>();
           res.agencies.forEach((a: Agency) => map.set(a.id, sanitizeAgency(a)));
@@ -1423,20 +1463,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Synchronize agents from MySQL API backend
     mysqlApi.getAgents().then((res) => {
-      if (res && res.success && Array.isArray(res.agents) && res.agents.length > 0) {
-        const sanitizeAgent = (a: any): Agent => ({
-          ...a,
-          name: a.name || 'Agent Immobilier',
-          title: a.title || 'Agent Immobilier Agréé',
-          avatar: a.avatar || 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=300&auto=format&fit=crop&q=80',
-          phone: a.phone || '+243 81 000 0000',
-          whatsapp: a.whatsapp || a.phone || '+243 81 000 0000',
-          bio: a.bio || 'Agent immobilier partenaire certifié à Kinshasa.',
-          rating: typeof a.rating === 'number' ? a.rating : 5.0,
-          reviewCount: typeof a.reviewCount === 'number' ? a.reviewCount : 1,
-          specialties: Array.isArray(a.specialties) ? a.specialties : ['Résidentiel', 'Commercial', 'Conseil Immobilier'],
-          languages: Array.isArray(a.languages) ? a.languages : ['Français', 'Lingala'],
-        });
+      if (res && res.success && Array.isArray(res.agents)) {
         setAgents((prev) => {
           const map = new Map<string, Agent>();
           res.agents.forEach((a: Agent) => map.set(a.id, sanitizeAgent(a)));
@@ -2201,6 +2228,105 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateAgency = (agency: Agency) => {
     setAgencies((prev) => prev.map((a) => (a.id === agency.id ? agency : a)));
     saveAgencyToFirestore(agency).catch((err) => console.error('Firestore update agency error:', err));
+  };
+
+  const refreshAgentsAndAgencies = async () => {
+    try {
+      const [agRes, aRes] = await Promise.all([mysqlApi.getAgencies(), mysqlApi.getAgents()]);
+      if (agRes?.success && Array.isArray(agRes.agencies)) {
+        setAgencies(agRes.agencies);
+      }
+      if (aRes?.success && Array.isArray(aRes.agents)) {
+        setAgents(aRes.agents);
+      }
+    } catch {}
+  };
+
+  const saveUserProfile = async (payload: Partial<User>) => {
+    const res = await mysqlApi.updateProfile(payload);
+    if (!res.success) {
+      return { success: false, message: res.message || res.error || 'Erreur lors de la mise à jour du profil.' };
+    }
+    const updatedUser = (res.user || res.data?.user) as User | undefined;
+    if (updatedUser) {
+      setUser(updatedUser);
+      setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+      if (updatedUser.role === 'agent') {
+        setAgents((prev) =>
+          prev.map((a) =>
+            a.id === updatedUser.id || a.userId === updatedUser.id
+              ? {
+                  ...a,
+                  name: updatedUser.name,
+                  phone: updatedUser.phone || '',
+                  whatsapp: updatedUser.whatsapp || '',
+                  avatar: updatedUser.avatar || '',
+                  preferredCommune: updatedUser.preferredCommune,
+                  notificationPreferences: updatedUser.notificationPreferences,
+                  lastActiveAt: updatedUser.lastActiveAt,
+                }
+              : a
+          )
+        );
+      }
+    }
+    return { success: true, message: res.message || 'Profil mis à jour.', user: updatedUser };
+  };
+
+  const saveAgentProfile = async (payload: Record<string, any>) => {
+    const res = await mysqlApi.updateAgentProfile(payload);
+    if (!res.success) {
+      return { success: false, message: res.message || res.error || 'Erreur lors de la mise à jour du profil agent.' };
+    }
+    const updatedAgent = (res.agent || res.data?.agent) as Agent | undefined;
+    const updatedUser = (res.user || res.data?.user) as User | undefined;
+    if (updatedAgent) {
+      setAgents((prev) => {
+        const exists = prev.some((a) => a.id === updatedAgent.id || a.userId === updatedAgent.userId);
+        return exists
+          ? prev.map((a) => (a.id === updatedAgent.id || a.userId === updatedAgent.userId ? { ...a, ...updatedAgent } : a))
+          : [updatedAgent, ...prev];
+      });
+    }
+    if (updatedUser) {
+      setUser(updatedUser);
+      setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+    } else if (user) {
+      setUser({
+        ...user,
+        ...payload,
+        lastActiveAt: new Date().toISOString(),
+      });
+    }
+    refreshAgentsAndAgencies().catch(() => {});
+    return { success: true, message: res.message || 'Profil agent mis à jour.', agent: updatedAgent, user: updatedUser };
+  };
+
+  const saveAgencyProfile = async (agencyId: string, payload: Record<string, any>) => {
+    const res = await mysqlApi.updateAgencyProfile(agencyId, payload);
+    if (!res.success) {
+      return { success: false, message: res.message || res.error || "Erreur lors de la mise à jour de l'agence." };
+    }
+    const updatedAgency = (res.agency || res.data?.agency) as Agency | undefined;
+    if (updatedAgency) {
+      setAgencies((prev) => {
+        const exists = prev.some((a) => a.id === updatedAgency.id);
+        return exists ? prev.map((a) => (a.id === updatedAgency.id ? { ...a, ...updatedAgency } : a)) : [updatedAgency, ...prev];
+      });
+      if (user && (user.agencyId === agencyId || user.id === agencyId)) {
+        setUser({
+          ...user,
+          agencyName: updatedAgency.name || user.agencyName,
+          phone: updatedAgency.phone ?? user.phone,
+          whatsapp: updatedAgency.whatsapp ?? user.whatsapp,
+          avatar: updatedAgency.logo || user.avatar,
+          rccmOrNif: updatedAgency.rccm || updatedAgency.nif || user.rccmOrNif,
+          lastActiveAt: new Date().toISOString(),
+        });
+      }
+    }
+    refreshAgentsAndAgencies().catch(() => {});
+    return { success: true, message: res.message || 'Agence mise à jour.', agency: updatedAgency };
   };
 
   const deleteAgency = (id: string) => {
@@ -3502,6 +3628,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteUser,
         allUsers,
         logOut,
+        saveUserProfile,
+        saveAgentProfile,
+        saveAgencyProfile,
+        refreshAgentsAndAgencies,
         invitedRole,
         invitedBy,
         clearInvite,

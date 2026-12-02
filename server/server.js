@@ -5,9 +5,12 @@ const fs = require('fs');
 require('dotenv').config();
 
 const pool = require('./config/database');
+const { ensureProfileSchema } = require('./config/ensureProfileSchema');
 const errorHandler = require('./middleware/errorHandler');
 const requestLogger = require('./middleware/logger');
 const { apiLimiter } = require('./middleware/rateLimiter');
+
+ensureProfileSchema().catch(() => {});
 
 // Import des routes de l'API
 const authRoutes = require('./routes/auth');
