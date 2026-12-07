@@ -90,6 +90,7 @@ import {
   validatePasswordPolicy,
   verifyPasswordBcrypt,
   ACCESS_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
   parseCookies,
 } from './server/authSecurity';
 import { getRolesAndPermissions } from './src/utils/authValidation';
@@ -2564,24 +2565,44 @@ function buildEnrichedAuthUser(user: AuthUser): AuthUser & { roles: string[]; pe
   };
 }
 
+function hasAuthCredentialHint(req: Request): boolean {
+  const authHeader = String(req.headers?.authorization || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ') && authHeader.slice(7).trim().length > 0) {
+    return true;
+  }
+  const cookies = parseCookies(req);
+  return Boolean(cookies[ACCESS_COOKIE_NAME] || cookies[REFRESH_COOKIE_NAME]);
+}
+
 const handleGetMe = async (req: Request, res: Response) => {
   await ensureCookieUserLoadedFromMysql(req);
   const user = getAuthUser(req);
   if (!user) {
+    if (!hasAuthCredentialHint(req)) {
+      return res.json({
+        success: true,
+        authenticated: false,
+        user: null,
+        roles: [],
+        permissions: [],
+        data: { authenticated: false, user: null, roles: [], permissions: [] },
+      });
+    }
     return res.status(401).json({
       success: false,
       code: 'ACCESS_EXPIRED',
-      message: 'Session non authentifiée ou jeton expiré.',
+      message: 'Session expirée ou jeton invalide.',
     });
   }
   touchUserActivity(user.id);
   const enriched = buildEnrichedAuthUser({ ...user, lastActiveAt: new Date().toISOString() });
   return res.json({
     success: true,
+    authenticated: true,
     user: enriched,
     roles: enriched.roles,
     permissions: enriched.permissions,
-    data: { user: enriched, roles: enriched.roles, permissions: enriched.permissions },
+    data: { authenticated: true, user: enriched, roles: enriched.roles, permissions: enriched.permissions },
   });
 };
 
@@ -6384,7 +6405,7 @@ app.get('/api/fraud/audit', (req: Request, res: Response) => {
 });
 
 // Enregistrer un signalement citoyen (Prix trompeur, arnaque/acompte, etc.)
-app.post('/api/fraud/report', (req: Request, res: Response) => {
+app.post('/api/fraud/report', publicSubmissionRateLimiter, (req: Request, res: Response) => {
   try {
     const { propertyId, propertyTitle, agentId, reporterName, reporterContact, reason, reasonLabel, comment } = req.body;
     if (!propertyId || !reason) {
@@ -7377,11 +7398,11 @@ const handleVideoOrListingReport = (req: Request, res: Response) => {
     return res.status(500).json({ success: false, error: err?.message });
   }
 };
-app.post('/api/videos/:id/report', handleVideoOrListingReport);
-app.post('/api/videos/reports', handleVideoOrListingReport);
+app.post('/api/videos/:id/report', publicSubmissionRateLimiter, handleVideoOrListingReport);
+app.post('/api/videos/reports', publicSubmissionRateLimiter, handleVideoOrListingReport);
 
 // 9.8 Enregistrer une demande de visite réelle
-app.post('/api/videos/:id/visit-request', (req: Request, res: Response) => {
+app.post('/api/videos/:id/visit-request', publicSubmissionRateLimiter, (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { clientName, clientPhone, clientEmail, preferredDate, preferredTimeSlot, notes } = req.body;

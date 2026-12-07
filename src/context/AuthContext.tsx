@@ -22,11 +22,22 @@ import {
   clearInMemoryAuth,
   purgeLegacyAuthStorage,
   registerUnauthorizedHandler,
+  setSessionHint,
 } from '../services/secureFetch';
 import { getRolesAndPermissions } from '../utils/authValidation';
 import { dispatchAppNavigate } from '../utils/navigation';
 
 export type AuthStatus = 'loading' | 'unauthenticated' | 'authenticated';
+
+export type PendingAuthActionType = 'favorite' | 'alert' | 'quote';
+
+export interface PendingAuthAction {
+  type: PendingAuthActionType;
+  returnPath: string;
+  notice: string;
+  payload: Record<string, any>;
+  createdAt: number;
+}
 
 export const AUTH_ME_QUERY_KEY = ['auth', 'me'] as const;
 export const AUTH_BROADCAST_CHANNEL = 'kinimmo_auth_channel';
@@ -42,6 +53,10 @@ export interface AuthContextValue {
   hasPermission: (required: string | string[]) => boolean;
   sessionNotice: string | null;
   clearSessionNotice: () => void;
+  pendingAction: PendingAuthAction | null;
+  queuePendingAction: (action: Omit<PendingAuthAction, 'createdAt'>) => void;
+  consumePendingAction: (expectedType?: PendingAuthActionType) => PendingAuthAction | null;
+  clearPendingAction: () => void;
   setAuthenticatedUser: (user: User | null) => void;
   refreshAuth: () => Promise<User | null>;
   logout: (options?: { redirectTo?: string }) => Promise<void>;
@@ -79,16 +94,18 @@ export async function fetchAuthMe(): Promise<User | null> {
   try {
     const payload = await apiClient.get<{
       success?: boolean;
-      user?: User;
+      authenticated?: boolean;
+      user?: User | null;
       roles?: string[];
       permissions?: string[];
-      data?: { user?: User; roles?: string[]; permissions?: string[] };
+      data?: { authenticated?: boolean; user?: User | null; roles?: string[]; permissions?: string[] };
     }>('/v1/auth/me', {
       skipUnauthorizedRedirect: true,
     });
 
-    const rawUser = payload?.user || payload?.data?.user;
+    const rawUser = payload?.user ?? payload?.data?.user ?? null;
     if (!rawUser) {
+      setSessionHint(false);
       return null;
     }
 
@@ -96,12 +113,15 @@ export async function fetchAuthMe(): Promise<User | null> {
     const mergedPermissions =
       payload?.permissions || payload?.data?.permissions || rawUser.permissions;
 
-    return normalizeAuthenticatedUser({
+    const normalized = normalizeAuthenticatedUser({
       ...rawUser,
       roles: mergedRoles,
       permissions: mergedPermissions,
     });
+    setSessionHint(Boolean(normalized));
+    return normalized;
   } catch (err) {
+    setSessionHint(false);
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
       return null;
     }
@@ -124,6 +144,8 @@ export interface AuthProviderProps {
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher }) => {
   const queryClient = useQueryClient();
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAuthAction | null>(null);
+  const pendingActionRef = useRef<PendingAuthAction | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
@@ -145,6 +167,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
     ? 'authenticated'
     : 'unauthenticated';
 
+  useEffect(() => {
+    setSessionHint(Boolean(user));
+  }, [user]);
+
   const roles = useMemo(() => {
     if (!user) return [];
     if (Array.isArray(user.roles) && user.roles.length > 0) return user.roles;
@@ -163,6 +189,29 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
     setSessionNotice(null);
   }, []);
 
+  const queuePendingAction = useCallback((action: Omit<PendingAuthAction, 'createdAt'>) => {
+    const entry: PendingAuthAction = {
+      ...action,
+      createdAt: Date.now(),
+    };
+    pendingActionRef.current = entry;
+    setPendingAction(entry);
+  }, []);
+
+  const clearPendingAction = useCallback(() => {
+    pendingActionRef.current = null;
+    setPendingAction(null);
+  }, []);
+
+  const consumePendingAction = useCallback((expectedType?: PendingAuthActionType) => {
+    const current = pendingActionRef.current;
+    if (!current) return null;
+    if (expectedType && current.type !== expectedType) return null;
+    pendingActionRef.current = null;
+    setPendingAction(null);
+    return current;
+  }, []);
+
   const broadcastAuthEvent = useCallback((type: AuthBroadcastEvent['type']) => {
     try {
       channelRef.current?.postMessage({ type, at: Date.now() } satisfies AuthBroadcastEvent);
@@ -171,6 +220,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
 
   const clearAuthCache = useCallback(() => {
     clearInMemoryAuth();
+    setSessionHint(false);
     queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
   }, [queryClient]);
 
@@ -185,6 +235,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'LOGOUT') {
         clearInMemoryAuth();
+        setSessionHint(false);
         void queryClient.cancelQueries({ queryKey: AUTH_ME_QUERY_KEY });
         queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
         setSessionNotice('Vous avez été déconnecté depuis un autre onglet.');
@@ -226,6 +277,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
   const setAuthenticatedUser = useCallback(
     (nextUser: User | null) => {
       const normalized = normalizeAuthenticatedUser(nextUser);
+      setSessionHint(Boolean(normalized));
       queryClient.setQueryData(AUTH_ME_QUERY_KEY, normalized);
       if (normalized) {
         setSessionNotice(null);
@@ -252,13 +304,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
         });
       } catch {}
       clearAuthCache();
+      clearPendingAction();
       setSessionNotice(null);
       broadcastAuthEvent('LOGOUT');
       if (options?.redirectTo) {
         dispatchAppNavigate(options.redirectTo, true);
       }
     },
-    [broadcastAuthEvent, clearAuthCache]
+    [broadcastAuthEvent, clearAuthCache, clearPendingAction]
   );
 
   const hasRole = useCallback(
@@ -292,6 +345,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
       hasPermission,
       sessionNotice,
       clearSessionNotice,
+      pendingAction,
+      queuePendingAction,
+      consumePendingAction,
+      clearPendingAction,
       setAuthenticatedUser,
       refreshAuth,
       logout,
@@ -305,6 +362,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, fetcher })
       hasPermission,
       sessionNotice,
       clearSessionNotice,
+      pendingAction,
+      queuePendingAction,
+      consumePendingAction,
+      clearPendingAction,
       setAuthenticatedUser,
       refreshAuth,
       logout,

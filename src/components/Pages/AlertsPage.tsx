@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { EmptyState, PageHeaderBar } from '../StateFeedback';
-import { buildSearchPath } from '../../utils/navigation';
+import { buildConnexionRedirectPath, buildSearchPath } from '../../utils/navigation';
 import {
   formatSavedSearchSummaryParts,
   normalizeSavedSearchFilters,
@@ -72,6 +73,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onNavigatePath }) => {
     dismissBillingNotification,
     requestConfirm,
   } = useApp();
+  const { queuePendingAction } = useAuth();
 
   const [tab, setTab] = useState<'alerts' | 'notifications'>('alerts');
   const [editingSearchId, setEditingSearchId] = useState<string | null>(null);
@@ -140,11 +142,26 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onNavigatePath }) => {
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
+    const builtFilters = buildCurrentFormFilters();
+    const finalTitle = formTitle.trim() || suggestSavedSearchTitle(builtFilters);
+
+    if (!user?.id) {
+      queuePendingAction({
+        type: 'alert',
+        returnPath: '/alertes',
+        notice: 'Connectez-vous pour enregistrer et activer cette alerte immobilière sur votre compte.',
+        payload: {
+          title: finalTitle,
+          filters: builtFilters,
+          notifyFrequency: formFrequency,
+        },
+      });
+      onNavigatePath(buildConnexionRedirectPath('/alertes'));
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      const builtFilters = buildCurrentFormFilters();
-      const finalTitle = formTitle.trim() || suggestSavedSearchTitle(builtFilters);
-
       if (editingSearchId) {
         await updateSavedSearch(editingSearchId, {
           title: finalTitle,
@@ -197,7 +214,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onNavigatePath }) => {
           </div>
           <button
             type="button"
-            onClick={() => onNavigatePath('/connexion')}
+            onClick={() => onNavigatePath(buildConnexionRedirectPath('/alertes'))}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#0B3EA8] text-white font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer"
           >
             Se connecter

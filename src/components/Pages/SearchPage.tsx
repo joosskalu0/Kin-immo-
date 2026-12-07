@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { Property } from '../../types';
 import { SearchWidget } from '../SearchWidget';
 import { PropertyCard } from '../PropertyCard';
 import { EmptyState, PageHeaderBar } from '../StateFeedback';
-import { buildSearchPath } from '../../utils/navigation';
+import { buildConnexionRedirectPath, buildSearchPath } from '../../utils/navigation';
 import {
   formatSavedSearchSummaryParts,
   suggestSavedSearchTitle,
@@ -31,6 +32,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   onShareProperty,
 }) => {
   const { user, filters, setFilters, resetFilters, addSavedSearch } = useApp();
+  const { queuePendingAction } = useAuth();
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [searchTitle, setSearchTitle] = useState('');
   const [notifyFrequency, setNotifyFrequency] = useState<'instant' | 'daily'>('instant');
@@ -50,7 +52,26 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   const filterSummaryParts = formatSavedSearchSummaryParts(filters);
 
   const openSaveModal = () => {
-    setSearchTitle(suggestSavedSearchTitle(filters));
+    const suggestedTitle = suggestSavedSearchTitle(filters);
+    if (!user?.id) {
+      const currentPath =
+        typeof window !== 'undefined'
+          ? `${window.location.pathname || '/rechercher'}${window.location.search || ''}`
+          : '/rechercher';
+      queuePendingAction({
+        type: 'alert',
+        returnPath: currentPath,
+        notice: 'Connectez-vous pour enregistrer cette alerte et recevoir les nouveaux biens correspondants.',
+        payload: {
+          title: suggestedTitle,
+          filters: { ...filters },
+          notifyFrequency: 'instant',
+        },
+      });
+      onNavigatePath(buildConnexionRedirectPath(currentPath));
+      return;
+    }
+    setSearchTitle(suggestedTitle);
     setNotifyFrequency('instant');
     setIsSaveModalOpen(true);
   };

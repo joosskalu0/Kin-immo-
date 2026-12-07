@@ -1,5 +1,615 @@
 [
   {
+    "id": "tok_735258b575449cae",
+    "tokenHash": "e8926c8338763099fd078fa9b5baf0e62a1f84621f98d4ecd6bcea0bc9ee98cc",
+    "purpose": "reset_password",
+    "userId": "user_1796644769224_a060",
+    "targetEmail": "alice.sec@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:31.103Z",
+    "expiresAt": "2026-12-07T12:59:31.103Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_279916091b15016d",
+    "tokenHash": "59aff448415e26005170a2c2df9f3e845907a731423dfd7f68def9c4bcf4c737",
+    "purpose": "verify_email",
+    "userId": "user_1796644770148_70bd",
+    "targetEmail": "hack.admin@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:30.593Z",
+    "expiresAt": "2026-12-08T11:59:30.593Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_8cc6ebee5912d37b",
+    "tokenHash": "f055047264586724ea2546a33f15f66ea81df134c39242bfa21ec852ba70b4c8",
+    "purpose": "verify_email",
+    "userId": "user_1796644769694_b1es",
+    "targetEmail": "bob.sec@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:30.126Z",
+    "expiresAt": "2026-12-08T11:59:30.126Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_f7b7648ed39d22af",
+    "tokenHash": "73c840d0f85388dcfae859f68e04855130e95e9e00af4a14f7863f1fcb8fee75",
+    "purpose": "verify_email",
+    "userId": "user_1796644769224_a060",
+    "targetEmail": "alice.sec@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:29.683Z",
+    "expiresAt": "2026-12-08T11:59:29.683Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_7f8d486bb533b5b4",
+    "tokenHash": "8c90eecf67c6277452e6cec8b04b8d1d4707b0a209b0e4beb5bc169453aa242c",
+    "purpose": "verify_email",
+    "userId": "user_1796644766120_4sgc",
+    "targetEmail": "dir.agence.b@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:26.543Z",
+    "expiresAt": "2026-12-08T11:59:26.543Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_0fd2be2b98a7cee2",
+    "tokenHash": "fbb051d71ff3da1e7dc60041d2a2001772fdda4604a6a266672645cb985ac900",
+    "purpose": "verify_email",
+    "userId": "user_1796644765647_z5qi",
+    "targetEmail": "dir.agence.a@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:26.110Z",
+    "expiresAt": "2026-12-08T11:59:26.110Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_799dfb5ee1d74bd2",
+    "tokenHash": "701933b9aa8c5c6d8d141462ab4f02ea1dae45d86c97a6485c7e369127b2cbf7",
+    "purpose": "verify_email",
+    "userId": "user_1796644762041_st2m",
+    "targetEmail": "proprio.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:22.523Z",
+    "expiresAt": "2026-12-08T11:59:22.523Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_e4be69041f4ee525",
+    "tokenHash": "9d2364c7ef8d5230ce638148032b3938199f16d44e9b4bb821d77cec083b2ec4",
+    "purpose": "verify_email",
+    "userId": "user_1796644760217_8ral",
+    "targetEmail": "agence.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:20.945Z",
+    "expiresAt": "2026-12-08T11:59:20.945Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_a416afcca8d4e9e2",
+    "tokenHash": "1a90319d8051f5c96d6960bbcdc69d1689947185494d6d2037e568a5810543a6",
+    "purpose": "verify_email",
+    "userId": "user_1796644759621_yovq",
+    "targetEmail": "courtier.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:20.188Z",
+    "expiresAt": "2026-12-08T11:59:20.188Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_a1bbe7355aa72358",
+    "tokenHash": "f406af5a5b008c840a441cd40be7a0895fc4b3659d6613a18720416cdeb9ffa9",
+    "purpose": "verify_email",
+    "userId": "user_1796644759069_75lo",
+    "targetEmail": "client.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:59:19.606Z",
+    "expiresAt": "2026-12-08T11:59:19.606Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_3ff63b070374a062",
+    "tokenHash": "ebaba8b5f90777b4d9ed80aa1ebf564005b541f33c43cc004f994635ef0dd038",
+    "purpose": "verify_email",
+    "userId": "user_1796644727323_7kfe",
+    "targetEmail": "agence360@kinimmo.cd",
+    "createdAt": "2026-12-07T11:58:47.849Z",
+    "expiresAt": "2026-12-08T11:58:47.849Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_4d4d774461350deb",
+    "tokenHash": "1010cab3e49cf0b85b0425b7af858f6a9762ef8126b5876430b83b54a6394859",
+    "purpose": "verify_email",
+    "userId": "user_1796644715109_i95g",
+    "targetEmail": "boost360@kinimmo.cd",
+    "createdAt": "2026-12-07T11:58:35.562Z",
+    "expiresAt": "2026-12-08T11:58:35.562Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_dbc8782dd2dd2ae2",
+    "tokenHash": "2fddec2ab08d5ac15369f1fdc0788f3cc6d20337b69e869ce654ae940942aca8",
+    "purpose": "verify_email",
+    "userId": "user_1796644677997_c5b3",
+    "targetEmail": "nadine.reprise@kinimmo.cd",
+    "createdAt": "2026-12-07T11:57:58.637Z",
+    "expiresAt": "2026-12-08T11:57:58.637Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_a1911326e58504cf",
+    "tokenHash": "f32d65b01c1873000bafab1593a96889f8cf8255c357d6309a851fe8101917c1",
+    "purpose": "verify_email",
+    "userId": "user_1796644652074_x5jl",
+    "targetEmail": "kofi.online@kinimmo.cd",
+    "createdAt": "2026-12-07T11:57:32.502Z",
+    "expiresAt": "2026-12-08T11:57:32.502Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_249e2e373237d97b",
+    "tokenHash": "622dc86868d93a7d3161fa18745bb4bbb48567fddaa98f59942ed5ed3da7e896",
+    "purpose": "verify_email",
+    "userId": "user_1796644640603_rrd0",
+    "targetEmail": "sarah.tabs@kinimmo.cd",
+    "createdAt": "2026-12-07T11:57:21.041Z",
+    "expiresAt": "2026-12-08T11:57:21.041Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_fc814e0ee4b60234",
+    "tokenHash": "f4f0d4b7df35d7aa986cef675e75fb45690fd9a3d32e8c6d2eae0f1a73bf2684",
+    "purpose": "verify_email",
+    "userId": "user_1796644633865_e548",
+    "targetEmail": "paul.expire@kinimmo.cd",
+    "createdAt": "2026-12-07T11:57:14.483Z",
+    "expiresAt": "2026-12-08T11:57:14.483Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_d0dd5adfa312fb0b",
+    "tokenHash": "f5db1e740b34c8edb4e22ac623ff5709fdb6e3477a43652b00e85860aea2eb23",
+    "purpose": "verify_email",
+    "userId": "user_1796644627945_ctln",
+    "targetEmail": "chercheur.role@kinimmo.cd",
+    "createdAt": "2026-12-07T11:57:08.515Z",
+    "expiresAt": "2026-12-08T11:57:08.515Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_d32e1e870577ed4e",
+    "tokenHash": "7db77dc2d7ec3f5f1c1b1b588bb0f4dc600a44613ae78faf2cfe8555022f7cfc",
+    "purpose": "verify_email",
+    "userId": "user_1796644621941_x2mn",
+    "targetEmail": "david.redirect@kinimmo.cd",
+    "createdAt": "2026-12-07T11:57:02.587Z",
+    "expiresAt": "2026-12-08T11:57:02.587Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_73696d7196cfc02a",
+    "tokenHash": "b3f0c8527edf3152e8631c8536a906111ce9fd7640f0b485b6c6525366675aa9",
+    "purpose": "verify_email",
+    "userId": "user_1796644615443_gfr6",
+    "targetEmail": "claire.session@kinimmo.cd",
+    "createdAt": "2026-12-07T11:56:56.081Z",
+    "expiresAt": "2026-12-08T11:56:56.081Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_1d9b9f83e1b901ea",
+    "tokenHash": "c54e77acdde44b97ba6b3eed0c3b7daba8ca16a7832b03735844f591933b15d2",
+    "purpose": "verify_email",
+    "userId": "user_1796644533791_q3sb",
+    "targetEmail": "nadine.reprise@kinimmo.cd",
+    "createdAt": "2026-12-07T11:55:34.561Z",
+    "expiresAt": "2026-12-08T11:55:34.561Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_c772181403564f75",
+    "tokenHash": "73e01c28b89b7e7c76f6e2f0f09cfc8100792b0bf6b590594c4c389c16b09d64",
+    "purpose": "verify_email",
+    "userId": "user_1796644506563_9vjj",
+    "targetEmail": "kofi.online@kinimmo.cd",
+    "createdAt": "2026-12-07T11:55:07.267Z",
+    "expiresAt": "2026-12-08T11:55:07.267Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_98b5d22e5c17c6ab",
+    "tokenHash": "ef9046ec4bc3e387400aa2b6064ddbbc2e9667c13f078edcc3f1d8ac8002a44a",
+    "purpose": "verify_email",
+    "userId": "user_1796644494938_dqzv",
+    "targetEmail": "sarah.tabs@kinimmo.cd",
+    "createdAt": "2026-12-07T11:54:55.737Z",
+    "expiresAt": "2026-12-08T11:54:55.737Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_6db9dbcdd4836b68",
+    "tokenHash": "5582d93d9748c777fdcf544fee9dcf611997947158ea296d5d8962fb04eb0551",
+    "purpose": "verify_email",
+    "userId": "user_1796644489719_ahlk",
+    "targetEmail": "paul.expire@kinimmo.cd",
+    "createdAt": "2026-12-07T11:54:50.162Z",
+    "expiresAt": "2026-12-08T11:54:50.162Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_8004833dbfc4be7a",
+    "tokenHash": "0f2e217bdc004070f8801b9bec70da06b1857f7cf834a87b40514848d6d73918",
+    "purpose": "verify_email",
+    "userId": "user_1796644482820_5z6p",
+    "targetEmail": "chercheur.role@kinimmo.cd",
+    "createdAt": "2026-12-07T11:54:43.255Z",
+    "expiresAt": "2026-12-08T11:54:43.255Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_d23ed060a842e4d3",
+    "tokenHash": "2744765a101a81e2d092f799903329af129e01698580a1b33ca70132a72a451a",
+    "purpose": "verify_email",
+    "userId": "user_1796644476388_e4ky",
+    "targetEmail": "david.redirect@kinimmo.cd",
+    "createdAt": "2026-12-07T11:54:37.141Z",
+    "expiresAt": "2026-12-08T11:54:37.141Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_43957444b1b5dc31",
+    "tokenHash": "465ded6eb5be696256ccaa57fcb03f790638b9fd99ea0b87dc025b1106486790",
+    "purpose": "verify_email",
+    "userId": "user_1796644471668_5skz",
+    "targetEmail": "claire.session@kinimmo.cd",
+    "createdAt": "2026-12-07T11:54:32.122Z",
+    "expiresAt": "2026-12-08T11:54:32.122Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_9bd1f1ecf82b3ac1",
+    "tokenHash": "2e488f852598dcb3f461d7ce2605f3cffca3dec331afc5c06e978ee60fa042d1",
+    "purpose": "verify_email",
+    "userId": "user_1796644386200_g012",
+    "targetEmail": "nadine.reprise@kinimmo.cd",
+    "createdAt": "2026-12-07T11:53:06.728Z",
+    "expiresAt": "2026-12-08T11:53:06.728Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_b5ba868515099b4e",
+    "tokenHash": "6099ca1af75895a0beb1b5acc3fe14e873089ad607134dbd47fe9e92bbb8983d",
+    "purpose": "verify_email",
+    "userId": "user_1796644358687_e76d",
+    "targetEmail": "kofi.online@kinimmo.cd",
+    "createdAt": "2026-12-07T11:52:39.159Z",
+    "expiresAt": "2026-12-08T11:52:39.159Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_01d1b690c261d2c9",
+    "tokenHash": "016e4864e23fa23d5cdd7390b24f0fa4d0e8aaa468ef28c09b5228edd45d4984",
+    "purpose": "verify_email",
+    "userId": "user_1796644346560_84b2",
+    "targetEmail": "sarah.tabs@kinimmo.cd",
+    "createdAt": "2026-12-07T11:52:27.237Z",
+    "expiresAt": "2026-12-08T11:52:27.237Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_66924d08b9c7f723",
+    "tokenHash": "d47a827c1160b9afdc515939ec61f2a2c2e96e86f1e49e1d1e6e9e4b11312cbd",
+    "purpose": "verify_email",
+    "userId": "user_1796644341260_a6s3",
+    "targetEmail": "paul.expire@kinimmo.cd",
+    "createdAt": "2026-12-07T11:52:21.811Z",
+    "expiresAt": "2026-12-08T11:52:21.811Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_3b11380645e7f6d6",
+    "tokenHash": "2e6d2fba06cd11b3430d3956266a330f51b94227796cc113c0e063f334327390",
+    "purpose": "verify_email",
+    "userId": "user_1796644335151_gule",
+    "targetEmail": "chercheur.role@kinimmo.cd",
+    "createdAt": "2026-12-07T11:52:15.787Z",
+    "expiresAt": "2026-12-08T11:52:15.787Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_ee0f0073d645ffaa",
+    "tokenHash": "09a9c76080754a2b5e996afadb5019e0fae2a0bf753f299d6379fe6a2f793253",
+    "purpose": "verify_email",
+    "userId": "user_1796644329936_j13k",
+    "targetEmail": "david.redirect@kinimmo.cd",
+    "createdAt": "2026-12-07T11:52:10.555Z",
+    "expiresAt": "2026-12-08T11:52:10.555Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_f1b15e60ddaca9a1",
+    "tokenHash": "23eb7227fbc68ab9fa8cc37bc4a583c8da40d17b835b8d43ab49ebc18b5c701f",
+    "purpose": "verify_email",
+    "userId": "user_1796644325132_33vc",
+    "targetEmail": "claire.session@kinimmo.cd",
+    "createdAt": "2026-12-07T11:52:05.593Z",
+    "expiresAt": "2026-12-08T11:52:05.593Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_7449d29d98bf1e29",
+    "tokenHash": "99dd74ae7bc3ef5bad43ed6de7259f3316a4835a0784ed1cfdd7e918303ae5d1",
+    "purpose": "verify_email",
+    "userId": "user_1796644188981_pgjp",
+    "targetEmail": "nadine.reprise@kinimmo.cd",
+    "createdAt": "2026-12-07T11:49:49.672Z",
+    "expiresAt": "2026-12-08T11:49:49.672Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_f43b1122c4c92163",
+    "tokenHash": "36e222f8b0173266e3a0faaadbcbf849d5cc95f3f0ab629548c61ae623b5757c",
+    "purpose": "verify_email",
+    "userId": "user_1796644133659_k30b",
+    "targetEmail": "kofi.online@kinimmo.cd",
+    "createdAt": "2026-12-07T11:48:54.346Z",
+    "expiresAt": "2026-12-08T11:48:54.346Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_3d29a6222b9fff1c",
+    "tokenHash": "e4615513672e0b350bae01ead9aa712aed37864ca927c9e4d1118f43929693a2",
+    "purpose": "verify_email",
+    "userId": "user_1796644123326_vcfe",
+    "targetEmail": "sarah.tabs@kinimmo.cd",
+    "createdAt": "2026-12-07T11:48:43.781Z",
+    "expiresAt": "2026-12-08T11:48:43.781Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_b57ad8268726ce48",
+    "tokenHash": "5e127f210fd1e8a0288d9660d0f60116aca6d34879003da4506208b7ec79590e",
+    "purpose": "verify_email",
+    "userId": "user_1796644116223_eex1",
+    "targetEmail": "paul.expire@kinimmo.cd",
+    "createdAt": "2026-12-07T11:48:36.873Z",
+    "expiresAt": "2026-12-08T11:48:36.873Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_5061d8463d4a7855",
+    "tokenHash": "e5c920eff22cd6f75b58e1607fc76f6cc88f8014a6e064a8f7a2d464d9e84cba",
+    "purpose": "verify_email",
+    "userId": "user_1796644109182_5o3g",
+    "targetEmail": "chercheur.role@kinimmo.cd",
+    "createdAt": "2026-12-07T11:48:30.191Z",
+    "expiresAt": "2026-12-08T11:48:30.191Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_64645f3393f9580d",
+    "tokenHash": "df9611afe0c3cbff0a5c5ecc67af11332caf4ba9070db816763cb631846149cf",
+    "purpose": "verify_email",
+    "userId": "user_1796644103341_dfxu",
+    "targetEmail": "david.redirect@kinimmo.cd",
+    "createdAt": "2026-12-07T11:48:24.074Z",
+    "expiresAt": "2026-12-08T11:48:24.074Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_fb761b7ef1fcea2f",
+    "tokenHash": "983d0bd968d94c8de9b3957e541b6eb018acd297f21b581b877867f1a157268d",
+    "purpose": "verify_email",
+    "userId": "user_1796644098026_dj1l",
+    "targetEmail": "claire.session@kinimmo.cd",
+    "createdAt": "2026-12-07T11:48:18.575Z",
+    "expiresAt": "2026-12-08T11:48:18.575Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_240e666bcf50e7d1",
+    "tokenHash": "c8760580b3af23e781d2ce2025e78be7eb76cab3492664337bac029f7a27a336",
+    "purpose": "verify_email",
+    "userId": "user_1796643984757_vx5s",
+    "targetEmail": "nadine.reprise@kinimmo.cd",
+    "createdAt": "2026-12-07T11:46:25.244Z",
+    "expiresAt": "2026-12-08T11:46:25.244Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_925368e47731c32c",
+    "tokenHash": "47e683bad921aa67315e70d2acb1be2627ed1b974516b9edd23806aa0712f513",
+    "purpose": "verify_email",
+    "userId": "user_1796643935737_94mb",
+    "targetEmail": "kofi.online@kinimmo.cd",
+    "createdAt": "2026-12-07T11:45:36.442Z",
+    "expiresAt": "2026-12-08T11:45:36.442Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_d996eb6164a3df21",
+    "tokenHash": "6f42cfa7f92d5fde1dd1b7bb431b395cd073ea7c2dbc9b7e9315096938e6ad0e",
+    "purpose": "verify_email",
+    "userId": "user_1796643924672_nopf",
+    "targetEmail": "sarah.tabs@kinimmo.cd",
+    "createdAt": "2026-12-07T11:45:25.344Z",
+    "expiresAt": "2026-12-08T11:45:25.344Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_8c3fe3ad56940706",
+    "tokenHash": "995019e9e19e453dd47ab746e1067003b6bac2324f7df4f1e531f1538e8208d6",
+    "purpose": "verify_email",
+    "userId": "user_1796643918547_ap6w",
+    "targetEmail": "paul.expire@kinimmo.cd",
+    "createdAt": "2026-12-07T11:45:19.299Z",
+    "expiresAt": "2026-12-08T11:45:19.299Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_9e7b0e02f9fff793",
+    "tokenHash": "e7d99239773feb5542e8f5c3d23cf20b4e4291da096965b8328a881c2c7480d0",
+    "purpose": "verify_email",
+    "userId": "user_1796643912681_9n7r",
+    "targetEmail": "chercheur.role@kinimmo.cd",
+    "createdAt": "2026-12-07T11:45:13.160Z",
+    "expiresAt": "2026-12-08T11:45:13.160Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_a87a8a3dbda20b00",
+    "tokenHash": "23a3aefac55b3ccb10e48b863fc30952d1314dbe479514689afb9a76b8df27eb",
+    "purpose": "verify_email",
+    "userId": "user_1796643905401_elwt",
+    "targetEmail": "david.redirect@kinimmo.cd",
+    "createdAt": "2026-12-07T11:45:05.906Z",
+    "expiresAt": "2026-12-08T11:45:05.906Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_72e48a38cd601c46",
+    "tokenHash": "98606c561c40b6f2829e75968ff5db93cc9dced7a1dc51e047a70cb96b5f7659",
+    "purpose": "verify_email",
+    "userId": "user_1796643899093_wax7",
+    "targetEmail": "claire.session@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:59.597Z",
+    "expiresAt": "2026-12-08T11:44:59.597Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_3a78cb7770677932",
+    "tokenHash": "c02ab055369c7498dd8957d12cf416b2cf16a272ed8ec6c1a57e82a30aac59a5",
+    "purpose": "reset_password",
+    "userId": "user_1796643871230_4mtw",
+    "targetEmail": "alice.sec@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:33.213Z",
+    "expiresAt": "2026-12-07T12:44:33.213Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_0f80aa1810afb7d3",
+    "tokenHash": "147db69bab97b37ee27d25deef9fbb437973fac2d24ea8ab688a69fe12d3aeb4",
+    "purpose": "verify_email",
+    "userId": "user_1796643872179_qjp2",
+    "targetEmail": "hack.admin@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:32.690Z",
+    "expiresAt": "2026-12-08T11:44:32.690Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_f1927b4ac767f2f0",
+    "tokenHash": "2296382e0ea12d91c7fca5f51ee90bfdaf673d467acdd492fa2f083f40d815a6",
+    "purpose": "verify_email",
+    "userId": "user_1796643871716_enkk",
+    "targetEmail": "bob.sec@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:32.158Z",
+    "expiresAt": "2026-12-08T11:44:32.158Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_00499f8420a6a6c5",
+    "tokenHash": "2563dd0ef002cf5fe369590a034f91bd19192c42b23687c6da94407a0912b559",
+    "purpose": "verify_email",
+    "userId": "user_1796643871230_4mtw",
+    "targetEmail": "alice.sec@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:31.704Z",
+    "expiresAt": "2026-12-08T11:44:31.704Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_760ea1f5d84ea242",
+    "tokenHash": "b5f1e609bda0e65a523a3bfae4b96e60c44d141174812efc5417ec3461fff90f",
+    "purpose": "verify_email",
+    "userId": "user_1796643867248_m5sm",
+    "targetEmail": "dir.agence.b@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:27.748Z",
+    "expiresAt": "2026-12-08T11:44:27.748Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_2263abc498754b5b",
+    "tokenHash": "e7c5b2095f25cfa9bfb37d74169a78cc9cc1eb2d4a35d3329c5e3ba46ffb1d9b",
+    "purpose": "verify_email",
+    "userId": "user_1796643866703_h1yh",
+    "targetEmail": "dir.agence.a@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:27.235Z",
+    "expiresAt": "2026-12-08T11:44:27.235Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_72e656dd766d174f",
+    "tokenHash": "546aa24f8822996920de82a85cd33ffef07dcde7146409441a53a77eb6dcc002",
+    "purpose": "verify_email",
+    "userId": "user_1796643862510_gm79",
+    "targetEmail": "proprio.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:22.991Z",
+    "expiresAt": "2026-12-08T11:44:22.991Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_6bf9be07eb944a41",
+    "tokenHash": "a420dcaed6afb0469dfb45ff628d79c77e99fed3e4d8e417c92d94919b4cd52e",
+    "purpose": "verify_email",
+    "userId": "user_1796643860977_5bqn",
+    "targetEmail": "agence.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:21.455Z",
+    "expiresAt": "2026-12-08T11:44:21.455Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_ee228c3fb6e777fc",
+    "tokenHash": "22903f8b7a89d0311a8c59232f88210e2ae47bc37bbb5fe0f89cd21e9ae73395",
+    "purpose": "verify_email",
+    "userId": "user_1796643860468_owb4",
+    "targetEmail": "courtier.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:20.967Z",
+    "expiresAt": "2026-12-08T11:44:20.967Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_5824028222f8eae9",
+    "tokenHash": "ba486547d4b6ae6098c9078f84c3f2191005104024a0f76557f3efe4140cbbd1",
+    "purpose": "verify_email",
+    "userId": "user_1796643859913_hkb4",
+    "targetEmail": "client.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:44:20.455Z",
+    "expiresAt": "2026-12-08T11:44:20.455Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_a5371e79a69bd7d3",
+    "tokenHash": "2b0d883b37d4e6651d7e1f3ee2170f4c684c31a4f24cba2ef9a4256f3edf8904",
+    "purpose": "verify_email",
+    "userId": "user_1796643803676_40uw",
+    "targetEmail": "proprio.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:43:24.135Z",
+    "expiresAt": "2026-12-08T11:43:24.135Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_d64d5004b86d7ae8",
+    "tokenHash": "df59e7ebcd70288ad127ff72c6e109bab461fe014218b7a213264894a0900213",
+    "purpose": "verify_email",
+    "userId": "user_1796643802187_y04e",
+    "targetEmail": "agence.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:43:22.669Z",
+    "expiresAt": "2026-12-08T11:43:22.669Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_455822685bbaa2d4",
+    "tokenHash": "a57ac079d7184f72247b9be790ed148d2d83b6d0bca1b2a77fa2742c0164a398",
+    "purpose": "verify_email",
+    "userId": "user_1796643801699_52xk",
+    "targetEmail": "courtier.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:43:22.178Z",
+    "expiresAt": "2026-12-08T11:43:22.178Z",
+    "usedAt": null
+  },
+  {
+    "id": "tok_804ac2e42338aae0",
+    "tokenHash": "4ef94158a8f68a78bf6d0ca5c466baa3f2c2dec780526dbc3ead58de1e8085bc",
+    "purpose": "verify_email",
+    "userId": "user_1796643801159_4vpw",
+    "targetEmail": "client.rbac@kinimmo.cd",
+    "createdAt": "2026-12-07T11:43:21.689Z",
+    "expiresAt": "2026-12-08T11:43:21.689Z",
+    "usedAt": null
+  },
+  {
     "id": "tok_6474fd49b21c4078",
     "tokenHash": "4c992c2dca97b4ffce6f4a9bff7e0243a251537491b2ff74d968501063fae79a",
     "purpose": "verify_email",
@@ -290,16 +900,6 @@
     "usedAt": null
   },
   {
-    "id": "tok_fc1e3dc25c47c80d",
-    "tokenHash": "91ab59e85d97b4ea53219b43265affad282f3180c2f5807a4254dc747167599a",
-    "purpose": "reset_password",
-    "userId": "user_1796545534796_z0bt",
-    "targetEmail": "alice.sec@kinimmo.cd",
-    "createdAt": "2026-12-06T08:25:36.767Z",
-    "expiresAt": "2026-12-06T09:25:36.767Z",
-    "usedAt": null
-  },
-  {
     "id": "tok_376d8c0eb6093b49",
     "tokenHash": "4d91bce5db504bfbd9b39126a1734eae40f86d2e54cc6482c29ad6552f423f87",
     "purpose": "verify_email",
@@ -490,16 +1090,6 @@
     "usedAt": null
   },
   {
-    "id": "tok_17db5e1be8e64a71",
-    "tokenHash": "e273992effcaf052d764b143a4e6d10089c4e068ca4d9d3c69aa716543a52e7d",
-    "purpose": "reset_password",
-    "userId": "user_1796545159269_xxnm",
-    "targetEmail": "alice.sec@kinimmo.cd",
-    "createdAt": "2026-12-06T08:19:21.288Z",
-    "expiresAt": "2026-12-06T09:19:21.288Z",
-    "usedAt": null
-  },
-  {
     "id": "tok_7d16b4a306d58942",
     "tokenHash": "0c75996168d2f8c49e44a0e2a6e865410c1d782b22bfab8a2941066707824a1c",
     "purpose": "verify_email",
@@ -577,16 +1167,6 @@
     "targetEmail": "client.rbac@kinimmo.cd",
     "createdAt": "2026-12-06T08:19:10.410Z",
     "expiresAt": "2026-12-07T08:19:10.410Z",
-    "usedAt": null
-  },
-  {
-    "id": "tok_9e38cbab62cdfc4d",
-    "tokenHash": "959b64c5fe84e21fa0b57d37a74dfcd1c41305190e3d1b98648d0c0e2789fbfb",
-    "purpose": "reset_password",
-    "userId": "user_1796544839081_cjas",
-    "targetEmail": "alice.sec@kinimmo.cd",
-    "createdAt": "2026-12-06T08:14:01.214Z",
-    "expiresAt": "2026-12-06T09:14:01.214Z",
     "usedAt": null
   },
   {

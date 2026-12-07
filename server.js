@@ -39,10 +39,18 @@ var CONCIERGE_SERVICES_P2 = [
     budgetHintUsd: "Ex : 100000 USD (montant de la transaction)"
   },
   {
+    id: "quote_estimate",
+    label: "Estimation ou demande de devis sur mesure",
+    shortLabel: "Devis sur mesure",
+    description: "Devis d\xE9taill\xE9 d\u2019accompagnement ou estimation personnalis\xE9e avec suivi dans votre compte.",
+    budgetHintUsd: "Ex : 150000 USD (valeur du bien ou projet)",
+    requiresAccount: true
+  },
+  {
     id: "other",
     label: "Autre demande",
     shortLabel: "Autre demande",
-    description: "Estimation, gestion locative, relocation ou accompagnement sp\xE9cifique.",
+    description: "Gestion locative, relocation ou premier essai d\u2019accompagnement conciergerie.",
     budgetHintUsd: "Ex : 1000 USD"
   }
 ];
@@ -84,6 +92,9 @@ function normalizeServiceLabel(rawService) {
   const raw = String(rawService || "").trim();
   if (!raw) return "Recherche de bien sur mesure";
   const low = raw.toLowerCase();
+  if (low.includes("devis") || low.includes("estimation")) {
+    return "Estimation ou demande de devis sur mesure";
+  }
   if (low.includes("sur mesure") || low.includes("recherche de bien")) return "Recherche de bien sur mesure";
   if (low.includes("visite")) return "Visite accompagn\xE9e";
   if (low.includes("document") || low.includes("v\xE9rification") || low.includes("verification")) {
@@ -6492,24 +6503,43 @@ function buildEnrichedAuthUser(user) {
     permissions
   };
 }
+function hasAuthCredentialHint(req) {
+  const authHeader = String(req.headers?.authorization || "").trim();
+  if (authHeader.toLowerCase().startsWith("bearer ") && authHeader.slice(7).trim().length > 0) {
+    return true;
+  }
+  const cookies = parseCookies(req);
+  return Boolean(cookies[ACCESS_COOKIE_NAME] || cookies[REFRESH_COOKIE_NAME]);
+}
 var handleGetMe = async (req, res) => {
   await ensureCookieUserLoadedFromMysql(req);
   const user = getAuthUser(req);
   if (!user) {
+    if (!hasAuthCredentialHint(req)) {
+      return res.json({
+        success: true,
+        authenticated: false,
+        user: null,
+        roles: [],
+        permissions: [],
+        data: { authenticated: false, user: null, roles: [], permissions: [] }
+      });
+    }
     return res.status(401).json({
       success: false,
       code: "ACCESS_EXPIRED",
-      message: "Session non authentifi\xE9e ou jeton expir\xE9."
+      message: "Session expir\xE9e ou jeton invalide."
     });
   }
   touchUserActivity(user.id);
   const enriched = buildEnrichedAuthUser({ ...user, lastActiveAt: (/* @__PURE__ */ new Date()).toISOString() });
   return res.json({
     success: true,
+    authenticated: true,
     user: enriched,
     roles: enriched.roles,
     permissions: enriched.permissions,
-    data: { user: enriched, roles: enriched.roles, permissions: enriched.permissions }
+    data: { authenticated: true, user: enriched, roles: enriched.roles, permissions: enriched.permissions }
   });
 };
 var handleGetSession = async (req, res) => {
@@ -9783,7 +9813,7 @@ app.get("/api/fraud/audit", (req, res) => {
     return res.status(500).json({ success: false, error: err?.message });
   }
 });
-app.post("/api/fraud/report", (req, res) => {
+app.post("/api/fraud/report", publicSubmissionRateLimiter, (req, res) => {
   try {
     const { propertyId, propertyTitle, agentId, reporterName, reporterContact, reason, reasonLabel, comment } = req.body;
     if (!propertyId || !reason) {
@@ -10621,9 +10651,9 @@ var handleVideoOrListingReport = (req, res) => {
     return res.status(500).json({ success: false, error: err?.message });
   }
 };
-app.post("/api/videos/:id/report", handleVideoOrListingReport);
-app.post("/api/videos/reports", handleVideoOrListingReport);
-app.post("/api/videos/:id/visit-request", (req, res) => {
+app.post("/api/videos/:id/report", publicSubmissionRateLimiter, handleVideoOrListingReport);
+app.post("/api/videos/reports", publicSubmissionRateLimiter, handleVideoOrListingReport);
+app.post("/api/videos/:id/visit-request", publicSubmissionRateLimiter, (req, res) => {
   try {
     const { id } = req.params;
     const { clientName, clientPhone, clientEmail, preferredDate, preferredTimeSlot, notes } = req.body;

@@ -7,11 +7,18 @@ import {
 } from '../types';
 
 export interface ConciergeServiceOption {
-  id: 'custom_search' | 'accompanied_visit' | 'document_verification' | 'legal_notary' | 'other';
+  id:
+    | 'custom_search'
+    | 'accompanied_visit'
+    | 'document_verification'
+    | 'legal_notary'
+    | 'quote_estimate'
+    | 'other';
   label: ConciergerieService;
   shortLabel: string;
   description: string;
   budgetHintUsd: string;
+  requiresAccount?: boolean;
 }
 
 export const CONCIERGE_SERVICES_P2: ConciergeServiceOption[] = [
@@ -44,10 +51,18 @@ export const CONCIERGE_SERVICES_P2: ConciergeServiceOption[] = [
     budgetHintUsd: 'Ex : 100000 USD (montant de la transaction)',
   },
   {
+    id: 'quote_estimate',
+    label: 'Estimation ou demande de devis sur mesure',
+    shortLabel: 'Devis sur mesure',
+    description: 'Devis détaillé d’accompagnement ou estimation personnalisée avec suivi dans votre compte.',
+    budgetHintUsd: 'Ex : 150000 USD (valeur du bien ou projet)',
+    requiresAccount: true,
+  },
+  {
     id: 'other',
     label: 'Autre demande',
     shortLabel: 'Autre demande',
-    description: 'Estimation, gestion locative, relocation ou accompagnement spécifique.',
+    description: 'Gestion locative, relocation ou premier essai d’accompagnement conciergerie.',
     budgetHintUsd: 'Ex : 1000 USD',
   },
 ];
@@ -160,6 +175,9 @@ export function normalizeServiceLabel(rawService?: string | null): ConciergerieS
   const raw = String(rawService || '').trim();
   if (!raw) return 'Recherche de bien sur mesure';
   const low = raw.toLowerCase();
+  if (low.includes('devis') || low.includes('estimation')) {
+    return 'Estimation ou demande de devis sur mesure';
+  }
   if (low.includes('sur mesure') || low.includes('recherche de bien')) return 'Recherche de bien sur mesure';
   if (low.includes('visite')) return 'Visite accompagnée';
   if (low.includes('document') || low.includes('vérification') || low.includes('verification')) {

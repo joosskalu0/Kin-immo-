@@ -72,7 +72,6 @@ describe('API : Chaque route, chaque rôle, accès sans jeton, mauvais rôle, va
 
   it('refuse l’accès sans jeton (401) sur chaque route protégée', async () => {
     const protectedEndpoints: Array<{ method: string; path: string; body?: any }> = [
-      { method: 'GET', path: '/api/auth/me' },
       { method: 'PUT', path: '/api/auth/profile', body: { name: 'X' } },
       { method: 'PUT', path: '/api/auth/change-password', body: { oldPassword: 'a', newPassword: 'b' } },
       { method: 'GET', path: '/api/auth/sessions' },
@@ -402,10 +401,23 @@ describe('API : Chaque route, chaque rôle, accès sans jeton, mauvais rôle, va
     assert.equal(switchedToSale.data.property.isNegotiable, false);
   });
 
-  it('gère GET /api/v1/auth/me (rôles/permissions ou 401), POST /auth/refresh (renouvellement ou 401) et POST /auth/logout (suppression cookie)', async () => {
-    // 1. Non connecté -> GET /api/v1/auth/me retourne 401
+  it('gère GET /api/v1/auth/me (200 user:null visiteur, 401 si expiré), POST /auth/refresh et POST /auth/logout', async () => {
+    // 1. Visiteur sans cookie -> GET /api/v1/auth/me et /api/auth/me retournent 200 avec user: null (aucun 401 en console)
     const unauthMe = await anon.request('/api/v1/auth/me');
-    assert.equal(unauthMe.status, 401);
+    assert.equal(unauthMe.status, 200);
+    assert.equal(unauthMe.data.authenticated, false);
+    assert.equal(unauthMe.data.user, null);
+
+    const unauthLegacyMe = await anon.request('/api/auth/me');
+    assert.equal(unauthLegacyMe.status, 200);
+    assert.equal(unauthLegacyMe.data.user, null);
+
+    // 1b. Cookie ou Bearer expiré/invalide -> GET /api/v1/auth/me retourne 401 ACCESS_EXPIRED
+    const expiredCookieClient = new ApiTestClient(srv.baseUrl);
+    expiredCookieClient.cookies.set('kinimmo_access', 'expired.token.value');
+    const expiredMe = await expiredCookieClient.request('/api/v1/auth/me');
+    assert.equal(expiredMe.status, 401);
+    assert.equal(expiredMe.data.code, 'ACCESS_EXPIRED');
 
     // 2. Session valide -> GET /api/v1/auth/me retourne utilisateur + roles + permissions
     const sessionClient = new ApiTestClient(srv.baseUrl);
@@ -414,6 +426,7 @@ describe('API : Chaque route, chaque rôle, accès sans jeton, mauvais rôle, va
 
     const meRes = await sessionClient.request('/api/v1/auth/me');
     assert.equal(meRes.status, 200);
+    assert.equal(meRes.data.authenticated, true);
     assert.equal(meRes.data.user.email, 'courtier.rbac@kinimmo.cd');
     assert.deepEqual(meRes.data.roles, ['agent']);
     assert.ok(Array.isArray(meRes.data.permissions) && meRes.data.permissions.includes('pro:access'));
@@ -462,7 +475,81 @@ describe('API : Chaque route, chaque rôle, accès sans jeton, mauvais rôle, va
     );
 
     const meAfterLogout = await sessionClient.request('/api/v1/auth/me');
-    assert.equal(meAfterLogout.status, 401);
+    assert.equal(meAfterLogout.status, 200);
+    assert.equal(meAfterLogout.data.user, null);
+  });
+
+  it('autorise les formulaires visiteurs (contact, essai conciergerie, rendez-vous, signalement) sans compte avec limitation anti-spam 429', async () => {
+    const contactRes = await anon.request('/api/messages', {
+      method: 'POST',
+      body: {
+        propertyId: agentPropertyId || 'prop_1',
+        senderName: 'Visiteur Contact',
+        senderEmail: 'visiteur.contact@kinimmo.cd',
+        senderPhone: '+243810100991',
+        message: 'Bonjour, ce bien est-il toujours disponible cette semaine ?',
+      },
+    });
+    assert.equal(contactRes.status, 201, `contactRes failed: ${JSON.stringify(contactRes.data)}`);
+
+    const rdvRes = await anon.request('/api/leads', {
+      method: 'POST',
+      body: {
+        propertyId: agentPropertyId || 'prop_1',
+        name: 'Visiteur RDV',
+        phone: '+243810100992',
+        email: 'visiteur.rdv@kinimmo.cd',
+        message: 'Demande de visite sur place samedi à 10h00.',
+        type: 'visit',
+      },
+    });
+    assert.equal(rdvRes.status, 201, `rdvRes failed: ${JSON.stringify(rdvRes.data)}`);
+
+    const essaiRes = await anon.request('/api/concierge-requests', {
+      method: 'POST',
+      body: {
+        service_type: 'Recherche de bien sur mesure',
+        full_name: 'Visiteur Essai',
+        phone: '+243810100993',
+        commune: 'Gombe',
+        budget_max: 2000,
+        currency: 'USD',
+        description: 'Essai conciergerie sans compte pour trouver un appartement 2 chambres à Gombe.',
+      },
+    });
+    assert.equal(essaiRes.status, 201, `essaiRes failed: ${JSON.stringify(essaiRes.data)}`);
+    assert.match(String(essaiRes.data.reference || ''), /^KIN-CCG-/);
+
+    const fraudReportRes = await anon.request('/api/fraud/report', {
+      method: 'POST',
+      body: {
+        propertyId: agentPropertyId || 'prop_1',
+        reason: 'fake_price',
+        reporterName: 'Visiteur Vigilant',
+        comment: 'Vérification prix.',
+      },
+    });
+    assert.equal(fraudReportRes.status, 201);
+
+    // Vérifier le déclenchement de l'anti-spam (429 RATE_LIMITED après 40 requêtes sur /api/videos/reports en mode test)
+    let hit429 = false;
+    for (let i = 0; i < 42; i++) {
+      const repRes = await anon.request('/api/videos/reports', {
+        method: 'POST',
+        body: {
+          propertyId: agentPropertyId || 'prop_1',
+          reason: 'fake_price',
+          comment: `Test anti-spam #${i}`,
+        },
+      });
+      if (repRes.status === 429) {
+        hit429 = true;
+        assert.equal(repRes.data.code, 'RATE_LIMITED');
+        break;
+      }
+      assert.equal(repRes.status, 201);
+    }
+    assert.equal(hit429, true, 'La limitation anti-spam (429) doit bloquer les envois excessifs');
   });
 
   it('GET /api/admin/sessions impose le rôle admin et agrège les utilisateurs connectés et leurs appareils', async () => {

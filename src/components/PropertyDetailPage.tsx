@@ -1690,7 +1690,9 @@ export const PropertyDetailPage: React.FC<PropertyDetailPageProps> = ({
                   type="button"
                   onClick={() => {
                     toggleWishlist(property.id);
-                    showToast(isFavorite ? 'Retiré des favoris' : 'Ajouté aux favoris');
+                    if (user) {
+                      showToast(isFavorite ? 'Retiré des favoris' : 'Ajouté aux favoris');
+                    }
                     setIsOverflowMenuOpen(false);
                   }}
                   className="w-full px-5 py-3.5 flex items-center justify-between text-sm font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer min-h-[48px]"

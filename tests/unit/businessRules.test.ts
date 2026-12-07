@@ -71,6 +71,7 @@ import {
   CONCIERGE_SERVICES_P2,
   normalizeConciergeStatusP2,
   normalizePhoneKey,
+  normalizeServiceLabel,
   validateConciergerieRequest,
 } from '../../src/utils/conciergerieValidation';
 import {
@@ -972,7 +973,8 @@ describe('12. Profils P1 : Complétude, Disponibilité en direct (< 30 min) & Co
 
 describe('13. Conciergerie P2 : Formulaire simple, statuts, téléphone & matching amélioré', () => {
   it('valide une demande simple en 5 champs sans e-mail et infère projet/type depuis la description', () => {
-    assert.equal(CONCIERGE_SERVICES_P2.length, 5);
+    assert.equal(CONCIERGE_SERVICES_P2.length, 6);
+    assert.equal(normalizeServiceLabel('Demande de devis'), 'Estimation ou demande de devis sur mesure');
 
     const invalid = validateConciergerieRequest({
       service_type: 'Recherche de bien sur mesure',
@@ -1233,6 +1235,35 @@ describe('14. État de connexion de bout en bout (apiClient, ProtectedRoute, rô
     assert.ok(redirectCtx);
     assert.equal(redirectCtx.currentPath, '/pro/annonces');
     assert.match(redirectCtx.message, /session a expiré/i);
+  });
+
+  it('apiClient ne tente jamais POST /auth/refresh pour un visiteur sans session préalable', async () => {
+    let refreshCalls = 0;
+    let clearedCount = 0;
+
+    const client = createApiClient({
+      hasSessionHint: () => false,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ success: false, message: 'Authentification requise' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      refreshFn: async () => {
+        refreshCalls++;
+        return false;
+      },
+      clearAuthState: () => {
+        clearedCount++;
+      },
+    });
+
+    await assert.rejects(
+      async () => client.get('/favorites', { skipUnauthorizedRedirect: true }),
+      (err: any) => err instanceof ApiError && err.status === 401
+    );
+
+    assert.equal(refreshCalls, 0, 'Aucun appel refresh ne doit être tenté sans session préalable');
+    assert.equal(clearedCount, 1);
   });
 
   it('garantit qu aucun jeton n est stocké dans localStorage ni sessionStorage', () => {

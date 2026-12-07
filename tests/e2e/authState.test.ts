@@ -360,4 +360,249 @@ describe('E2E Auth : État de connexion bout en bout sans localStorage/sessionSt
       await clientSession.context.close();
     }
   });
+
+  it('Parcours visiteur complet sans connexion : affichage immédiat des pages publiques, zéro 401/erreur console et zéro refresh', async () => {
+    const { context, page, pageErrors } = await newDesktopContext();
+    const consoleErrors: string[] = [];
+    const failedResponses: string[] = [];
+    let refreshRequests = 0;
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && !res.url().includes('favicon.ico')) {
+        failedResponses.push(`${res.status()} ${res.url()}`);
+      }
+    });
+    page.on('request', (req) => {
+      if (req.url().includes('/auth/refresh')) {
+        refreshRequests++;
+      }
+    });
+
+    try {
+      // Ralentir GET /api/v1/auth/me pour vérifier que la page publique s'affiche sans attendre l'auth
+      await page.route('**/api/v1/auth/me', async (route) => {
+        await new Promise((r) => setTimeout(r, 700));
+        await route.continue();
+      });
+
+      const navPromise = page.goto(`${srv.baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      // Contenu public visible immédiatement pendant que le squelette auth de l'en-tête charge
+      await page.waitForSelector('[data-testid="header-auth-skeleton"]', { timeout: 5000 });
+      await page.waitForSelector('main#main-content', { timeout: 3000 });
+      await navPromise;
+      await page.waitForSelector('[data-testid="header-login-button"]', { timeout: 5000 });
+      await page.unroute('**/api/v1/auth/me');
+
+      // Navigation fluide à travers toutes les pages publiques sans connexion
+      await page.goto(`${srv.baseUrl}/rechercher`, { waitUntil: 'networkidle' });
+      await page.waitForSelector('h1:has-text("Rechercher un bien")', { timeout: 5000 });
+
+      await page.goto(`${srv.baseUrl}/conciergerie`, { waitUntil: 'networkidle' });
+      await page.waitForSelector('h1:has-text("Accompagnement immobilier")', { timeout: 5000 });
+
+      await page.goto(`${srv.baseUrl}/agences`, { waitUntil: 'networkidle' });
+      await page.goto(`${srv.baseUrl}/visites`, { waitUntil: 'networkidle' });
+
+      // Soumission sans compte d'une demande d'essai conciergerie sur /conciergerie
+      await page.goto(`${srv.baseUrl}/conciergerie`, { waitUntil: 'networkidle' });
+      await page.fill('#ccg-fullname', 'Lucie Visiteuse');
+      await page.fill('#ccg-phone', '+243819002211');
+      await page.fill('#ccg-budget', '1800');
+      await page.fill('#ccg-description', 'Essai accompagnement conciergerie sans compte pour louer un studio meublé à Gombe.');
+      await page.click('button[type="submit"]:has-text("Envoyer ma demande")');
+      await page.waitForSelector('h2:has-text("Demande enregistrée avec succès")', { timeout: 6000 });
+
+      assert.equal(refreshRequests, 0, 'Un visiteur sans session ne doit jamais déclencher POST /auth/refresh');
+      assert.deepEqual(failedResponses, [], `Aucune requête en erreur (>= 400) attendue pour un visiteur, reçu: ${failedResponses.join(' | ')}`);
+      assert.deepEqual(consoleErrors, [], `Aucune erreur console attendue pour un visiteur, reçu: ${consoleErrors.join(' | ')}`);
+      assert.deepEqual(pageErrors, []);
+      await assertZeroTokensInWebStorage(page, 'parcours visiteur complet');
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('Ouverture directe d’un lien d’annonce sans connexion + formulaires visiteurs (contact, RDV, signalement)', async () => {
+    const { context, page, pageErrors } = await newDesktopContext();
+    const consoleErrors: string[] = [];
+    const failedResponses: string[] = [];
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400 && !res.url().includes('favicon.ico')) {
+        failedResponses.push(`${res.status()} ${res.url()}`);
+      }
+    });
+
+    try {
+      // Récupérer un ID/slug d'annonce publique depuis l'API
+      await page.goto(`${srv.baseUrl}/`, { waitUntil: 'networkidle' });
+      const firstProp = await page.evaluate(async () => {
+        const r = await fetch('/api/properties');
+        const j = await r.json();
+        const list = j.properties || j.data || [];
+        return list.find((p: any) => p.published !== false && p.status !== 'sold') || list[0];
+      });
+      assert.ok(firstProp?.id, 'Une annonce publique doit exister pour le test deep-link');
+
+      const slugOrId = encodeURIComponent(firstProp.slug || firstProp.id);
+      await page.goto(`${srv.baseUrl}/annonces/${slugOrId}`, { waitUntil: 'networkidle' });
+      await page.waitForSelector(`text=${firstProp.title}`, { timeout: 6000 });
+
+      // 1. Contact visiteur sans compte
+      await page.fill('input[placeholder="Votre nom complet"]', 'Jean Visiteur');
+      await page.fill('input[placeholder="Votre téléphone / WhatsApp"]', '+243819002222');
+      await page.fill('input[placeholder="Votre adresse email"]', 'jean.visiteur@kinimmo.cd');
+      await page.click('button[type="submit"]:has-text("Envoyer le message")');
+      await page.waitForSelector('text=Message transmis directement à', { timeout: 5000 });
+
+      // 2. Rendez-vous visiteur sans compte
+      await page.click('button:has-text("Demander une visite")');
+      await page.waitForSelector('h3:has-text("Programmer une Visite")', { timeout: 4000 });
+      await page.fill('input[placeholder="Ex: Patrick Kalonji"]', 'Marc Visiteur');
+      await page.fill('input[placeholder="+243 81..."]', '+243819002233');
+      await page.click('button[type="submit"]:has-text("Réserver le Créneau")');
+      await page.waitForSelector('h4:has-text("Demande de visite enregistrée !")', { timeout: 5000 });
+      await page.click('button:has-text("Fermer")');
+
+      // 3. Signalement visiteur sans compte via menu "Plus d'actions" -> "Signaler"
+      await page.click('button[aria-label="Plus d\'actions"]');
+      await page.waitForSelector('button:has-text("Signaler cette annonce")', { timeout: 4000 });
+      await page.click('button:has-text("Signaler cette annonce")');
+      await page.waitForSelector('button:has-text("Prix anormalement bas ou trompeur")', { timeout: 4000 });
+      await page.click('button:has-text("Prix anormalement bas ou trompeur")');
+      await page.waitForSelector('text=Signalement enregistré', { timeout: 5000 });
+
+      assert.deepEqual(failedResponses, [], `Requetes en erreur inattendues: ${failedResponses.join(' | ')}`);
+      assert.deepEqual(consoleErrors, [], `Erreurs console inattendues: ${consoleErrors.join(' | ')}`);
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('Action nécessitant un compte (Favori, Alerte, Devis) -> /connexion?next=... -> retour automatique et exécution', async () => {
+    const { context, page, pageErrors } = await newDesktopContext();
+    try {
+      // Créer un compte utilisateur pour le test de reprise après connexion
+      await page.goto(`${srv.baseUrl}/`, { waitUntil: 'networkidle' });
+      await registerAccountInPage(page, {
+        name: 'Nadine Reprise',
+        email: 'nadine.reprise@kinimmo.cd',
+        phone: '+243819002244',
+        password: 'Km!88Vx#2026Qp',
+        role: 'user',
+      });
+      await context.clearCookies();
+
+      // Récupérer une annonce cible
+      await page.goto(`${srv.baseUrl}/`, { waitUntil: 'networkidle' });
+      const firstProp = await page.evaluate(async () => {
+        const r = await fetch('/api/properties');
+        const j = await r.json();
+        const list = j.properties || j.data || [];
+        return list.find((p: any) => p.published !== false && p.status !== 'sold') || list[0];
+      });
+      assert.ok(firstProp?.id);
+
+      // A. FAVORI : clic visiteur sur /annonces/:slug -> /connexion?next=... -> retour & ajout aux favoris
+      const annoncePath = `/annonces/${encodeURIComponent(firstProp.slug || firstProp.id)}`;
+      await page.goto(`${srv.baseUrl}${annoncePath}`, { waitUntil: 'networkidle' });
+      await page.waitForSelector(`h1:has-text("${firstProp.title}")`, { timeout: 6000 });
+      const canonicalAnnoncePath = new URL(page.url()).pathname;
+
+      await page.click('button[aria-label="Plus d\'actions"]');
+      await page.waitForSelector('button:has-text("Ajouter aux favoris")', { timeout: 4000 });
+      await page.click('button:has-text("Ajouter aux favoris")');
+
+      await page.waitForFunction(() => window.location.pathname === '/connexion', { timeout: 5000 });
+      const favConnUrl = new URL(page.url());
+      assert.equal(favConnUrl.searchParams.get('next'), canonicalAnnoncePath);
+      await page.waitForSelector('[data-testid="auth-pending-action-notice"]', { timeout: 4000 });
+
+      await page.fill('input[placeholder*="nom@exemple.cd"]', 'nadine.reprise@kinimmo.cd');
+      await page.fill('input[type="password"]', 'Km!88Vx#2026Qp');
+      await page.click('button[type="submit"]:has-text("Se connecter")');
+
+      await page.waitForFunction((expected) => window.location.pathname === expected, canonicalAnnoncePath, { timeout: 6000 });
+      await page.waitForSelector('[data-testid="pending-action-feedback"]', { timeout: 6000 });
+      const favFeedback = await page.locator('[data-testid="pending-action-feedback"]').innerText();
+      assert.match(favFeedback, /ajouté à vos favoris/i);
+
+      // Se déconnecter pour tester Alerte puis Devis en tant que visiteur
+      await page.evaluate(async () => {
+        const csrfRes = await fetch('/api/auth/csrf', { credentials: 'include' });
+        const { csrfToken } = await csrfRes.json();
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken },
+          body: '{}',
+        });
+      });
+
+      // B. ALERTE : clic visiteur sur /rechercher?commune=Gombe -> /connexion?next=... -> retour & sauvegarde alerte
+      await page.goto(`${srv.baseUrl}/rechercher?commune=Gombe`, { waitUntil: 'networkidle' });
+      await page.click('button:has-text("Enregistrer cette recherche")');
+      await page.waitForFunction(() => window.location.pathname === '/connexion', { timeout: 5000 });
+      const alertConnUrl = new URL(page.url());
+      assert.equal(alertConnUrl.searchParams.get('next'), '/rechercher?commune=Gombe');
+
+      await page.fill('input[placeholder*="nom@exemple.cd"]', 'nadine.reprise@kinimmo.cd');
+      await page.fill('input[type="password"]', 'Km!88Vx#2026Qp');
+      await page.click('button[type="submit"]:has-text("Se connecter")');
+
+      await page.waitForFunction(() => window.location.pathname === '/rechercher', { timeout: 6000 });
+      await page.waitForSelector('[data-testid="pending-action-feedback"]', { timeout: 6000 });
+      const alertFeedback = await page.locator('[data-testid="pending-action-feedback"]').innerText();
+      assert.match(alertFeedback, /Alerte .* enregistrée/i);
+
+      // Se déconnecter à nouveau pour tester Devis conciergerie sur mesure
+      await page.evaluate(async () => {
+        const csrfRes = await fetch('/api/auth/csrf', { credentials: 'include' });
+        const { csrfToken } = await csrfRes.json();
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken },
+          body: '{}',
+        });
+      });
+
+      // C. DEVIS : clic visiteur sur Estimation/Devis sur mesure -> /connexion?next=/conciergerie -> retour & envoi devis
+      await page.goto(`${srv.baseUrl}/conciergerie`, { waitUntil: 'networkidle' });
+      await page.click('button:has-text("Estimation ou demande de devis sur mesure")');
+      await page.fill('#ccg-fullname', 'Nadine Reprise');
+      await page.fill('#ccg-phone', '+243819002244');
+      await page.fill('#ccg-budget', '180000');
+      await page.fill('#ccg-description', 'Demande de devis sur mesure pour achat villa familiale à Ngaliema.');
+      await page.click('button[type="submit"]:has-text("Continuer et demander le devis")');
+
+      await page.waitForFunction(() => window.location.pathname === '/connexion', { timeout: 5000 });
+      const quoteConnUrl = new URL(page.url());
+      assert.equal(quoteConnUrl.searchParams.get('next'), '/conciergerie');
+
+      await page.fill('input[placeholder*="nom@exemple.cd"]', 'nadine.reprise@kinimmo.cd');
+      await page.fill('input[type="password"]', 'Km!88Vx#2026Qp');
+      await page.click('button[type="submit"]:has-text("Se connecter")');
+
+      await page.waitForFunction(() => window.location.pathname === '/conciergerie', { timeout: 6000 });
+      await page.waitForSelector('h2:has-text("Demande enregistrée avec succès")', { timeout: 6000 });
+      const dossierText = await page.locator('main#main-content').innerText();
+      assert.match(dossierText, /Estimation ou demande de devis sur mesure/);
+      assert.match(dossierText, /KIN-CCG-/);
+
+      await assertZeroTokensInWebStorage(page, 'après reprise Favori/Alerte/Devis');
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await context.close();
+    }
+  });
 });

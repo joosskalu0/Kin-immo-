@@ -870,6 +870,7 @@ export type ConciergerieService =
   | 'Visite accompagnée'
   | 'Vérification de documents'
   | 'Mise en relation avec un juriste ou un notaire'
+  | 'Estimation ou demande de devis sur mesure'
   | 'Autre demande'
   | 'Recherche de biens'
   | 'Organisation de visites'

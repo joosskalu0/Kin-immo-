@@ -1460,7 +1460,9 @@ export const mysqlApi = {
   async trackInteraction(propertyId: string, eventType: 'view' | 'whatsapp' | 'call' | 'tour' | 'share') {
     return apiRequest('/analytics/track', {
       method: 'POST',
-      body: JSON.stringify({ propertyId, eventType })
+      body: JSON.stringify({ propertyId, eventType }),
+      skipAutoRefresh: true,
+      skipUnauthorizedRedirect: true,
     });
   },
 
@@ -1760,6 +1762,27 @@ export const mysqlApi = {
   },
 
   /**
+   * Enregistre un lead public (contact annonce ou demande de rendez-vous sans compte)
+   */
+  async createLead(payload: {
+    propertyId?: string;
+    propertyTitle?: string;
+    agentId?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    message?: string;
+    type?: string;
+  }): Promise<{ success: boolean; status?: number; lead?: any; data?: any; error?: string; message?: string }> {
+    return apiRequest('/leads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAutoRefresh: true,
+      skipUnauthorizedRedirect: true,
+    });
+  },
+
+  /**
    * Signale une annonce ou une vidéo suspecte
    */
   async submitPropertyReport(payload: {
@@ -1771,7 +1794,9 @@ export const mysqlApi = {
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     return apiRequest('/videos/reports', {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      skipAutoRefresh: true,
+      skipUnauthorizedRedirect: true,
     });
   },
 

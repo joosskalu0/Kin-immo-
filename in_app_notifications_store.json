@@ -1,0 +1,347 @@
+[
+  {
+    "id": "inapp_1796644761922_e6a9c2",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-9083",
+    "message": "Visiteur Essai (Recherche de bien sur mesure) à Gombe — Budget 2 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-9083",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644761918_mehq0",
+      "reference": "KIN-CCG-2026-9083"
+    },
+    "createdAt": "2026-12-07T11:59:21.922Z"
+  },
+  {
+    "id": "inapp_1796644761922_45214b",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-9083",
+    "message": "Visiteur Essai (Recherche de bien sur mesure) à Gombe — Budget 2 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-9083",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644761918_mehq0",
+      "reference": "KIN-CCG-2026-9083"
+    },
+    "createdAt": "2026-12-07T11:59:21.922Z"
+  },
+  {
+    "id": "inapp_1796644690238_1126b4",
+    "userId": "user_1796644677997_c5b3",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-1740",
+    "message": "Nadine Reprise (Estimation ou demande de devis sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-1740",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644690235_sdbg1",
+      "reference": "KIN-CCG-2026-1740"
+    },
+    "createdAt": "2026-12-07T11:58:10.238Z"
+  },
+  {
+    "id": "inapp_1796644690238_1fe93d",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-1740",
+    "message": "Nadine Reprise (Estimation ou demande de devis sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-1740",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644690235_sdbg1",
+      "reference": "KIN-CCG-2026-1740"
+    },
+    "createdAt": "2026-12-07T11:58:10.238Z"
+  },
+  {
+    "id": "inapp_1796644690238_25dc99",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-1740",
+    "message": "Nadine Reprise (Estimation ou demande de devis sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-1740",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644690235_sdbg1",
+      "reference": "KIN-CCG-2026-1740"
+    },
+    "createdAt": "2026-12-07T11:58:10.238Z"
+  },
+  {
+    "id": "inapp_1796644669800_63e2e5",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-2848",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-2848",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644669777_4y5b0",
+      "reference": "KIN-CCG-2026-2848"
+    },
+    "createdAt": "2026-12-07T11:57:49.800Z"
+  },
+  {
+    "id": "inapp_1796644669800_933816",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-2848",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-2848",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644669777_4y5b0",
+      "reference": "KIN-CCG-2026-2848"
+    },
+    "createdAt": "2026-12-07T11:57:49.800Z"
+  },
+  {
+    "id": "inapp_1796644546639_6c367f",
+    "userId": "user_1796644533791_q3sb",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-4431",
+    "message": "Nadine Reprise (Recherche de bien sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-4431",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644546624_iy0g0",
+      "reference": "KIN-CCG-2026-4431"
+    },
+    "createdAt": "2026-12-07T11:55:46.639Z"
+  },
+  {
+    "id": "inapp_1796644546639_4f37f2",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-4431",
+    "message": "Nadine Reprise (Recherche de bien sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-4431",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644546624_iy0g0",
+      "reference": "KIN-CCG-2026-4431"
+    },
+    "createdAt": "2026-12-07T11:55:46.639Z"
+  },
+  {
+    "id": "inapp_1796644546639_291fd6",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-4431",
+    "message": "Nadine Reprise (Recherche de bien sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-4431",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644546624_iy0g0",
+      "reference": "KIN-CCG-2026-4431"
+    },
+    "createdAt": "2026-12-07T11:55:46.639Z"
+  },
+  {
+    "id": "inapp_1796644525201_555ba0",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-3113",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-3113",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644525168_ph1tj",
+      "reference": "KIN-CCG-2026-3113"
+    },
+    "createdAt": "2026-12-07T11:55:25.201Z"
+  },
+  {
+    "id": "inapp_1796644525201_60729f",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-3113",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-3113",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644525168_ph1tj",
+      "reference": "KIN-CCG-2026-3113"
+    },
+    "createdAt": "2026-12-07T11:55:25.201Z"
+  },
+  {
+    "id": "inapp_1796644398456_50a2df",
+    "userId": "user_1796644386200_g012",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-6135",
+    "message": "Nadine Reprise (Recherche de bien sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-6135",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644398453_y50zp",
+      "reference": "KIN-CCG-2026-6135"
+    },
+    "createdAt": "2026-12-07T11:53:18.456Z"
+  },
+  {
+    "id": "inapp_1796644398456_83a35f",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-6135",
+    "message": "Nadine Reprise (Recherche de bien sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-6135",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644398453_y50zp",
+      "reference": "KIN-CCG-2026-6135"
+    },
+    "createdAt": "2026-12-07T11:53:18.456Z"
+  },
+  {
+    "id": "inapp_1796644398456_ccd280",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-6135",
+    "message": "Nadine Reprise (Recherche de bien sur mesure) à Gombe — Budget 180 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-6135",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644398453_y50zp",
+      "reference": "KIN-CCG-2026-6135"
+    },
+    "createdAt": "2026-12-07T11:53:18.456Z"
+  },
+  {
+    "id": "inapp_1796644375988_b519bc",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-7492",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-7492",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644375958_ydv5l",
+      "reference": "KIN-CCG-2026-7492"
+    },
+    "createdAt": "2026-12-07T11:52:55.988Z"
+  },
+  {
+    "id": "inapp_1796644375988_2ec081",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-7492",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-7492",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644375958_ydv5l",
+      "reference": "KIN-CCG-2026-7492"
+    },
+    "createdAt": "2026-12-07T11:52:55.988Z"
+  },
+  {
+    "id": "inapp_1796644151138_8a5dc5",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-9843",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-9843",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644151115_qqxee",
+      "reference": "KIN-CCG-2026-9843"
+    },
+    "createdAt": "2026-12-07T11:49:11.138Z"
+  },
+  {
+    "id": "inapp_1796644151138_64263a",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-9843",
+    "message": "Lucie Visiteuse (Recherche de bien sur mesure) à Gombe — Budget 1 800 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-9843",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796644151115_qqxee",
+      "reference": "KIN-CCG-2026-9843"
+    },
+    "createdAt": "2026-12-07T11:49:11.138Z"
+  },
+  {
+    "id": "inapp_1796643862397_1d81d1",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-3362",
+    "message": "Visiteur Essai (Recherche de bien sur mesure) à Gombe — Budget 2 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-3362",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796643862393_ai9em",
+      "reference": "KIN-CCG-2026-3362"
+    },
+    "createdAt": "2026-12-07T11:44:22.397Z"
+  },
+  {
+    "id": "inapp_1796643862397_664bd3",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-3362",
+    "message": "Visiteur Essai (Recherche de bien sur mesure) à Gombe — Budget 2 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-3362",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796643862393_ai9em",
+      "reference": "KIN-CCG-2026-3362"
+    },
+    "createdAt": "2026-12-07T11:44:22.397Z"
+  },
+  {
+    "id": "inapp_1796643803587_82d56e",
+    "userId": "test_admin_suite",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-3675",
+    "message": "Visiteur Essai (Recherche de bien sur mesure) à Gombe — Budget 2 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-3675",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796643803582_bcyhd",
+      "reference": "KIN-CCG-2026-3675"
+    },
+    "createdAt": "2026-12-07T11:43:23.587Z"
+  },
+  {
+    "id": "inapp_1796643803587_a8faa0",
+    "userId": "admin_master",
+    "type": "system",
+    "title": "Nouvelle demande Conciergerie • KIN-CCG-2026-3675",
+    "message": "Visiteur Essai (Recherche de bien sur mesure) à Gombe — Budget 2 000 USD.",
+    "link": "/conciergerie?tab=suivi&ref=KIN-CCG-2026-3675",
+    "isRead": false,
+    "metadata": {
+      "kind": "concierge",
+      "requestId": "conc_1796643803582_bcyhd",
+      "reference": "KIN-CCG-2026-3675"
+    },
+    "createdAt": "2026-12-07T11:43:23.587Z"
+  }
+]

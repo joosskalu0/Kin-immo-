@@ -47,7 +47,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   authToken = null,
   onNavigatePath,
 }) => {
-  const { sessionNotice, clearSessionNotice, setAuthenticatedUser } = useAuth();
+  const { sessionNotice, clearSessionNotice, pendingAction, setAuthenticatedUser } = useAuth();
   const {
     user,
     setUser,
@@ -391,12 +391,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       clearSessionNotice();
       setIsLoading(false);
 
-      if (cleanEmail) {
+      if (cleanEmail && !pendingAction) {
         setPendingVerifyEmail(cleanEmail);
         setPreviewActionUrl(res.verificationPreviewUrl || null);
         setStep('verify_email_pending');
       } else {
-        setSuccessMessage('Compte créé avec succès ! Vous pouvez rechercher, contacter et publier dès maintenant.');
+        setSuccessMessage('Compte créé avec succès ! Redirection vers votre action...');
         navigateAfterAuth(createdUser);
       }
     } catch (err: any) {
@@ -563,6 +563,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           >
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <span>{urlSessionNotice}</span>
+          </div>
+        )}
+
+        {pendingAction?.notice && !urlSessionNotice && !error && !successMessage && (
+          <div
+            data-testid="auth-pending-action-notice"
+            role="status"
+            className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-slate-900 text-xs sm:text-sm font-semibold flex items-start gap-2.5"
+          >
+            <Sparkles className="w-5 h-5 text-[#1D4ED8] shrink-0 mt-0.5" />
+            <span>{pendingAction.notice}</span>
           </div>
         )}
 

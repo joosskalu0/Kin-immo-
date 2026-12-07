@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { AlertTriangle, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-react';
 import {
   Property,
   CustomFieldDefinition,
@@ -108,7 +108,7 @@ import { purgeLegacyAuthStorage } from '../services/secureFetch';
 import { useAuth } from './AuthContext';
 import { getAdminCredentials, saveAdminCredentials } from '../lib/adminCredentials';
 import { parsePropertyIdFromUrl, resolvePropertyBySlugOrId, updateBrowserUrlForProperty } from '../utils/shareUtils';
-import { dispatchAppNavigate } from '../utils/navigation';
+import { buildConnexionRedirectPath, dispatchAppNavigate } from '../utils/navigation';
 import { readStoredWishlist, writeStoredWishlist } from '../utils/offlineCache';
 import { normalizeAlertFrequency, normalizeSavedSearchFilters } from '../utils/savedSearchMatcher';
 
@@ -432,7 +432,15 @@ const getInitialHeroSlides = (): ArchitecturalSlide[] => {
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguage] = useState<LanguageCode>('fr');
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
-  const { user, setAuthenticatedUser, logout: authLogout } = useAuth();
+  const [pendingActionFeedback, setPendingActionFeedback] = useState<string | null>(null);
+  const {
+    user,
+    setAuthenticatedUser,
+    logout: authLogout,
+    pendingAction,
+    queuePendingAction,
+    consumePendingAction,
+  } = useAuth();
 
   const setUser: React.Dispatch<React.SetStateAction<User | null>> = useCallback(
     (next) => {
@@ -2708,6 +2716,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [user?.id, refreshAlertNotifications]);
 
+  // Exécution automatique d'une action mise en attente (Favori ou Alerte) après retour de /connexion
+  useEffect(() => {
+    if (!user?.id || !pendingAction) return;
+    if (pendingAction.type !== 'favorite' && pendingAction.type !== 'alert') return;
+
+    const action = consumePendingAction(pendingAction.type);
+    if (!action) return;
+
+    if (action.type === 'favorite') {
+      const targetId = String(action.payload?.propertyId || '').trim();
+      const propTitle = String(action.payload?.propertyTitle || 'ce bien');
+      if (!targetId) return;
+
+      setWishlist((prev) => {
+        const next = prev.includes(targetId) ? prev : [...prev, targetId];
+        writeStoredWishlist(next);
+        return next;
+      });
+      mysqlApi
+        .addFavorite(targetId)
+        .then(() => mysqlApi.getFavorites())
+        .then((res) => {
+          if (res?.success && Array.isArray(res.favorites)) {
+            const mapObj: Record<string, Property> = {};
+            for (const fav of res.favorites) {
+              if (fav?.id) mapObj[fav.id] = fav;
+            }
+            setServerFavoritesMap(mapObj);
+          }
+        })
+        .catch(() => {});
+      setPendingActionFeedback(`« ${propTitle} » a bien été ajouté à vos favoris.`);
+      return;
+    }
+
+    if (action.type === 'alert') {
+      const title = String(action.payload?.title || 'Mon alerte Kinimmo');
+      const normalizedFilters = normalizeSavedSearchFilters(action.payload?.filters || {});
+      const notifyFrequency = normalizeAlertFrequency(action.payload?.notifyFrequency);
+
+      mysqlApi
+        .createSavedSearch({
+          title,
+          filters: normalizedFilters,
+          notifyFrequency,
+          isActive: true,
+        })
+        .then((res) => {
+          if (res?.success && res.savedSearch) {
+            setSavedSearches((prev) => [res.savedSearch, ...prev]);
+          }
+          refreshAlertNotifications();
+          setPendingActionFeedback(`Alerte « ${title} » enregistrée avec succès.`);
+        })
+        .catch(() => {});
+    }
+  }, [user?.id, pendingAction, consumePendingAction, refreshAlertNotifications]);
+
+  useEffect(() => {
+    if (!pendingActionFeedback) return;
+    const timer = setTimeout(() => setPendingActionFeedback(null), 6000);
+    return () => clearTimeout(timer);
+  }, [pendingActionFeedback]);
+
   // Liste complète des favoris (catalogue actif + biens archivés/loués/vendus retournés par l'API)
   const favoriteProperties = useMemo(() => {
     const byId = new Map<string, Property>();
@@ -2730,8 +2802,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .filter((p): p is Property => Boolean(p));
   }, [wishlist, properties, serverFavoritesMap]);
 
-  // Wishlist Actions (1-appui local + persistance MySQL si connecté)
+  // Wishlist Actions (authentification requise -> redirection directe /connexion?next=... puis exécution au retour)
   const toggleWishlist = (propertyId: string) => {
+    if (!user?.id) {
+      const targetProp = properties.find((p) => p.id === propertyId || p.slug === propertyId);
+      const currentPath =
+        typeof window !== 'undefined'
+          ? `${window.location.pathname || '/'}${window.location.search || ''}`
+          : '/';
+      queuePendingAction({
+        type: 'favorite',
+        returnPath: currentPath,
+        notice: 'Connectez-vous pour enregistrer ce bien dans vos favoris et le retrouver sur tous vos appareils.',
+        payload: {
+          propertyId: targetProp?.id || propertyId,
+          propertyTitle: targetProp?.title || 'ce bien',
+        },
+      });
+      dispatchAppNavigate(buildConnexionRedirectPath(currentPath));
+      return;
+    }
+
     const alreadyFavorited = wishlist.includes(propertyId);
     setWishlist((prev) => {
       const next = prev.includes(propertyId)
@@ -2741,23 +2832,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
 
-    if (user?.id) {
-      const req = alreadyFavorited
-        ? mysqlApi.removeFavorite(propertyId)
-        : mysqlApi.addFavorite(propertyId);
-      req
-        .then(() => mysqlApi.getFavorites())
-        .then((res) => {
-          if (res?.success && Array.isArray(res.favorites)) {
-            const mapObj: Record<string, Property> = {};
-            for (const fav of res.favorites) {
-              if (fav?.id) mapObj[fav.id] = fav;
-            }
-            setServerFavoritesMap(mapObj);
+    const req = alreadyFavorited
+      ? mysqlApi.removeFavorite(propertyId)
+      : mysqlApi.addFavorite(propertyId);
+    req
+      .then(() => mysqlApi.getFavorites())
+      .then((res) => {
+        if (res?.success && Array.isArray(res.favorites)) {
+          const mapObj: Record<string, Property> = {};
+          for (const fav of res.favorites) {
+            if (fav?.id) mapObj[fav.id] = fav;
           }
-        })
-        .catch(() => {});
-    }
+          setServerFavoritesMap(mapObj);
+        }
+      })
+      .catch(() => {});
   };
 
   // Compare Actions
@@ -2875,7 +2964,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Leads Actions
+  // Leads Actions (visiteurs sans compte acceptés via POST /api/leads)
   const addLeadRequest = (lead: Omit<LeadRequest, 'id' | 'createdAt' | 'status'>) => {
     const newLead: LeadRequest = {
       ...lead,
@@ -2884,7 +2973,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
     };
     setLeads((prev) => [newLead, ...prev]);
-    saveLeadToFirestore(newLead).catch(err => console.error(err));
+    mysqlApi
+      .createLead({
+        propertyId: lead.propertyId,
+        propertyTitle: lead.propertyTitle,
+        agentId: lead.agentId,
+        name: lead.userName,
+        email: lead.userEmail,
+        phone: lead.userPhone,
+        message: lead.message,
+        type: lead.requestType === 'tour' ? 'visit' : 'inquiry',
+      })
+      .catch(() => {});
+    saveLeadToFirestore(newLead).catch(() => {});
   };
 
   const updateLeadStatus = (leadId: string, status: LeadRequest['status']) => {
@@ -3547,15 +3648,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             lastViewedAt: new Date().toISOString()
           };
           trackPropertyView(updatedProp);
-          savePropertyToFirestore(updatedProp).catch((err) =>
-            console.error('Firestore increment views error:', err)
-          );
+          savePropertyToFirestore(updatedProp, true).catch(() => {});
           return updatedProp;
         }
         return p;
       });
       return updated;
     });
+    mysqlApi.trackInteraction(propertyId, 'view').catch(() => {});
   };
 
   const recordPropertyAction = (propertyId: string, action: 'whatsapp' | 'call' | 'lead' | 'share') => {
@@ -3570,15 +3670,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             sharesCount: action === 'share' ? (p.sharesCount || 0) + 1 : p.sharesCount
           };
           trackContactClick(action === 'whatsapp' ? 'whatsapp' : action === 'call' ? 'call' : 'email', updatedProp);
-          savePropertyToFirestore(updatedProp).catch((err) =>
-            console.error('Firestore record action error:', err)
-          );
+          savePropertyToFirestore(updatedProp, true).catch(() => {});
           return updatedProp;
         }
         return p;
       });
       return updated;
     });
+    const trackedEvent = action === 'lead' ? 'tour' : action;
+    mysqlApi.trackInteraction(propertyId, trackedEvent).catch(() => {});
   };
 
   const handleSetActivePropertyModalId = (id: string | null) => {
@@ -3764,6 +3864,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       <div dir={languages.find((l) => l.code === language)?.dir || 'ltr'}>
         {children}
       </div>
+
+      {pendingActionFeedback && (
+        <div
+          data-testid="pending-action-feedback"
+          role="status"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[99990] max-w-md w-[calc(100%-2rem)] bg-emerald-950 text-white border border-emerald-700 rounded-2xl px-4 py-3 shadow-xl flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 text-xs font-bold">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{pendingActionFeedback}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Fermer la confirmation"
+            onClick={() => setPendingActionFeedback(null)}
+            className="text-emerald-200 hover:text-white p-1 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {confirmState && (
         <div className="fixed inset-0 z-[99999] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">

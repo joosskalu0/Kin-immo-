@@ -12,6 +12,7 @@ const CONCIERGE_SERVICES_P2 = [
   'Visite accompagnée',
   'Vérification de documents',
   'Mise en relation avec un juriste ou un notaire',
+  'Estimation ou demande de devis sur mesure',
   'Autre demande',
 ];
 
@@ -49,6 +50,9 @@ function normalizeServiceLabel(rawService) {
   const raw = String(rawService || '').trim();
   if (!raw) return 'Recherche de bien sur mesure';
   const low = raw.toLowerCase();
+  if (low.includes('devis') || low.includes('estimation')) {
+    return 'Estimation ou demande de devis sur mesure';
+  }
   if (low.includes('sur mesure') || low.includes('recherche de bien')) return 'Recherche de bien sur mesure';
   if (low.includes('visite')) return 'Visite accompagnée';
   if (low.includes('document') || low.includes('vérification') || low.includes('verification')) {

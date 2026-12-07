@@ -1,0 +1,44 @@
+[
+  {
+    "id": "ss_1796644687340_1f7596",
+    "userId": "user_1796644677997_c5b3",
+    "title": "Gombe",
+    "filters": {
+      "commune": "Gombe"
+    },
+    "notifyFrequency": "instant",
+    "isActive": true,
+    "lastCheckedAt": null,
+    "lastNotifiedAt": null,
+    "lastMatchedCount": 0,
+    "createdAt": "2026-12-07T11:58:07.340Z"
+  },
+  {
+    "id": "ss_1796644543730_9b638d",
+    "userId": "user_1796644533791_q3sb",
+    "title": "Gombe",
+    "filters": {
+      "commune": "Gombe"
+    },
+    "notifyFrequency": "instant",
+    "isActive": true,
+    "lastCheckedAt": null,
+    "lastNotifiedAt": null,
+    "lastMatchedCount": 0,
+    "createdAt": "2026-12-07T11:55:43.730Z"
+  },
+  {
+    "id": "ss_1796644395356_6f97ed",
+    "userId": "user_1796644386200_g012",
+    "title": "Gombe",
+    "filters": {
+      "commune": "Gombe"
+    },
+    "notifyFrequency": "instant",
+    "isActive": true,
+    "lastCheckedAt": null,
+    "lastNotifiedAt": null,
+    "lastMatchedCount": 0,
+    "createdAt": "2026-12-07T11:53:15.356Z"
+  }
+]

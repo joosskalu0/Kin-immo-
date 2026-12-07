@@ -282,14 +282,36 @@ function logout(req, res) {
  */
 async function getMe(req, res, next) {
   try {
+    if (!req.user) {
+      const hasCredentialHint = Boolean(
+        extractRequestJwt(req) || extractCookieToken(req, REFRESH_COOKIE_NAME)
+      );
+      if (!hasCredentialHint) {
+        return res.json({
+          success: true,
+          authenticated: false,
+          user: null,
+          roles: [],
+          permissions: [],
+          data: { authenticated: false, user: null, roles: [], permissions: [] }
+        });
+      }
+      return res.status(401).json({
+        success: false,
+        code: 'ACCESS_EXPIRED',
+        message: 'Session expirée ou jeton invalide.'
+      });
+    }
+
     const userProfile = attachRolesAndPermissions(await getMeUseCase.execute(req.user.id));
 
     return res.json({
       success: true,
+      authenticated: true,
       user: userProfile,
       roles: userProfile.roles,
       permissions: userProfile.permissions,
-      data: { user: userProfile, roles: userProfile.roles, permissions: userProfile.permissions }
+      data: { authenticated: true, user: userProfile, roles: userProfile.roles, permissions: userProfile.permissions }
     });
   } catch (error) {
     if (error.statusCode === 404) {

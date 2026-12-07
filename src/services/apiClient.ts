@@ -28,6 +28,7 @@ export interface ApiClientRequestOptions extends Omit<SecureFetchOptions, 'body'
 export interface ApiClientDeps {
   fetchFn?: (endpoint: string, init: SecureFetchOptions) => Promise<Response>;
   refreshFn?: () => Promise<boolean>;
+  hasSessionHint?: () => boolean;
   clearAuthState?: () => void;
   onUnauthorized?: (ctx: UnauthorizedContext) => void;
   getCurrentPath?: () => string;
@@ -35,6 +36,10 @@ export interface ApiClientDeps {
 
 function shouldSkipRefreshForEndpoint(endpoint: string): boolean {
   return /^(?:\/api)?\/(?:v1\/)?auth\/(login|register|refresh|logout|csrf)/i.test(endpoint);
+}
+
+function isAuthMeEndpoint(endpoint: string): boolean {
+  return /^(?:\/api)?\/(?:v1\/)?auth\/me(?:$|\?)/i.test(endpoint);
 }
 
 export function buildExpiredSessionRedirectUrl(currentPath?: string): string {
@@ -102,9 +107,14 @@ export function createApiClient(deps: ApiClientDeps = {}) {
       response = await deps.fetchFn(endpoint, requestInit);
 
       if (response.status === 401 && !skipAutoRefresh && !shouldSkipRefreshForEndpoint(endpoint)) {
-        const refreshed = await runSingleFlightRefresh();
-        if (refreshed) {
-          response = await deps.fetchFn(endpoint, requestInit);
+        const hasHint = deps.hasSessionHint ? deps.hasSessionHint() : true;
+        const canTryRefresh = hasHint || isAuthMeEndpoint(endpoint);
+        let refreshed = false;
+        if (canTryRefresh) {
+          refreshed = await runSingleFlightRefresh();
+          if (refreshed) {
+            response = await deps.fetchFn(endpoint, requestInit);
+          }
         }
 
         if (!refreshed || response.status === 401) {

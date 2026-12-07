@@ -15,6 +15,15 @@ const LEGACY_AUTH_STORAGE_KEYS = [
 let inMemoryCsrfToken: string | null = null;
 let csrfFetchPromise: Promise<string | null> | null = null;
 let refreshPromise: Promise<boolean> | null = null;
+let hasSessionHint = false;
+
+export function setSessionHint(active: boolean): void {
+  hasSessionHint = Boolean(active);
+}
+
+export function getSessionHint(): boolean {
+  return hasSessionHint;
+}
 
 export function isEmbeddedIframe(): boolean {
   try {
@@ -45,6 +54,7 @@ export function clearInMemoryAuth(): void {
   inMemoryCsrfToken = null;
   csrfFetchPromise = null;
   refreshPromise = null;
+  hasSessionHint = false;
   purgeLegacyAuthStorage();
 }
 
@@ -180,6 +190,10 @@ function shouldSkipAutoRefresh(endpoint: string): boolean {
   return /^(?:\/api)?\/(?:v1\/)?auth\/(login|register|refresh|logout|csrf)/i.test(endpoint);
 }
 
+function isAuthMeEndpoint(endpoint: string): boolean {
+  return /^(?:\/api)?\/(?:v1\/)?auth\/me(?:$|\?)/i.test(endpoint);
+}
+
 export interface SecureFetchOptions extends RequestInit {
   skipAutoRefresh?: boolean;
   skipUnauthorizedRedirect?: boolean;
@@ -241,10 +255,18 @@ export async function secureFetch(
       }
 
       // Single-flight transparent access token refresh via HttpOnly refresh cookie
+      // Jamais tenté pour un visiteur sans session préalable (sauf /auth/me 401 indiquant un cookie expiré)
       if (response.status === 401 && !skipAutoRefresh && !shouldSkipAutoRefresh(endpoint)) {
-        const refreshed = await refreshSessionSingleFlight();
-        if (refreshed) {
-          response = await executeRequest(inMemoryCsrfToken);
+        const canTryRefresh = hasSessionHint || isAuthMeEndpoint(endpoint);
+        let refreshed = false;
+        if (canTryRefresh) {
+          refreshed = await refreshSessionSingleFlight();
+          if (refreshed) {
+            hasSessionHint = true;
+            response = await executeRequest(inMemoryCsrfToken);
+          }
+        } else {
+          clearInMemoryAuth();
         }
 
         if ((!refreshed || response.status === 401) && !skipUnauthorizedRedirect) {

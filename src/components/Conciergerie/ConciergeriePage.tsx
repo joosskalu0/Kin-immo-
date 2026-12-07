@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Building2,
+  Calculator,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   FileCheck2,
   HelpCircle,
   History,
+  Lock,
   MapPin,
   MessageSquare,
   RefreshCw,
@@ -50,6 +52,8 @@ import {
   trackConciergeRequest,
 } from '../../services/conciergerieApi';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
+import { buildConnexionRedirectPath, dispatchAppNavigate } from '../../utils/navigation';
 import { getPropertySlug } from '../../utils/shareUtils';
 
 interface ConciergeriePageProps {
@@ -69,6 +73,7 @@ const SERVICE_ICONS: Record<string, React.ReactNode> = {
   accompanied_visit: <Users className="w-4 h-4" />,
   document_verification: <FileCheck2 className="w-4 h-4" />,
   legal_notary: <Scale className="w-4 h-4" />,
+  quote_estimate: <Calculator className="w-4 h-4" />,
   other: <HelpCircle className="w-4 h-4" />,
 };
 
@@ -79,6 +84,7 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
   initialCriteria,
 }) => {
   const { user: currentUser, contactSettings } = useApp();
+  const { pendingAction, queuePendingAction, consumePendingAction } = useAuth();
 
   const [activeTab, setActiveTab] = useState<'create' | 'track'>('create');
 
@@ -143,7 +149,11 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
         | ConciergerieTypeBien
         | undefined;
       const bMaxParam = params.get('budgetMax');
+      const svcParam = (params.get('service') || '').toLowerCase();
 
+      if (svcParam === 'devis' || svcParam === 'estimation') {
+        setSelectedService('Estimation ou demande de devis sur mesure');
+      }
       if (tabParam === 'suivi' || tabParam === 'track' || refParam) {
         setActiveTab('track');
       }
@@ -176,6 +186,51 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
       active = false;
     };
   }, [currentUser, submittedDossier]);
+
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Exécution automatique de la demande de devis mise en attente après retour de /connexion
+  useEffect(() => {
+    if (!currentUser?.id || pendingAction?.type !== 'quote') return;
+    const action = consumePendingAction('quote');
+    if (!action) return;
+
+    const p = action.payload || {};
+    if (p.service_type) setSelectedService(p.service_type);
+    if (p.full_name) setFullName(String(p.full_name));
+    if (p.phone) setPhone(String(p.phone));
+    if (p.commune) setCommune(String(p.commune));
+    if (p.budget_max !== undefined && p.budget_max !== null) setBudgetMax(String(p.budget_max));
+    if (p.currency === 'USD' || p.currency === 'CDF') setCurrency(p.currency);
+    if (p.description) setDescription(String(p.description));
+
+    setSubmitError(null);
+    setIsSubmitting(true);
+    submitConciergerieRequest({
+      ...p,
+      user_id: currentUser.id,
+    })
+      .then((res) => {
+        if (!isMountedRef.current) return;
+        if (res.success && res.data) {
+          setSubmittedDossier(res.data);
+          setTrackRef(res.data.reference || '');
+          setTrackPhone(String(p.phone || currentUser.phone || ''));
+        } else {
+          if (res.errors) setFieldErrors(res.errors);
+          setSubmitError(res.error || 'L’envoi du devis a échoué. Veuillez réessayer.');
+        }
+      })
+      .finally(() => {
+        if (isMountedRef.current) setIsSubmitting(false);
+      });
+  }, [currentUser?.id, currentUser?.phone, pendingAction, consumePendingAction]);
 
   const activeServiceOption =
     CONCIERGE_SERVICES_P2.find((s) => s.label === selectedService) || CONCIERGE_SERVICES_P2[0];
@@ -210,6 +265,22 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
     }
 
     setFieldErrors({});
+    if (!currentUser?.id && selectedService === 'Estimation ou demande de devis sur mesure') {
+      queuePendingAction({
+        type: 'quote',
+        returnPath: '/conciergerie',
+        notice: 'Connectez-vous pour envoyer votre demande de devis conciergerie sur mesure et la suivre dans votre espace.',
+        payload,
+      });
+      const targetConnexion = buildConnexionRedirectPath('/conciergerie');
+      if (onNavigatePath) {
+        onNavigatePath(targetConnexion);
+      } else {
+        dispatchAppNavigate(targetConnexion);
+      }
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const res = await submitConciergerieRequest(payload);
@@ -556,8 +627,16 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
                             {SERVICE_ICONS[svc.id]}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-900 leading-snug">
-                              {svc.label}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-bold text-slate-900 leading-snug">
+                                {svc.label}
+                              </span>
+                              {svc.requiresAccount && !currentUser && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#1D4ED8] bg-blue-50 px-1.5 py-0.5 rounded">
+                                  <Lock className="w-2.5 h-2.5" />
+                                  Compte
+                                </span>
+                              )}
                             </div>
                             <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
                               {svc.description}
@@ -833,7 +912,9 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
 
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
                     <p className="text-xs text-slate-500">
-                      Un numéro de suivi personnel vous est remis immédiatement après validation serveur.
+                      {!currentUser && selectedService === 'Estimation ou demande de devis sur mesure'
+                        ? 'La demande de devis ouvre la connexion puis envoie automatiquement votre dossier au retour.'
+                        : 'Demande et essai d’accompagnement accessibles sans compte — numéro de suivi remis immédiatement.'}
                     </p>
                     <button
                       type="submit"
@@ -845,7 +926,13 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
                       ) : (
                         <Send className="w-4 h-4" />
                       )}
-                      <span>{isSubmitting ? 'Envoi en cours...' : 'Envoyer ma demande'}</span>
+                      <span>
+                        {isSubmitting
+                          ? 'Envoi en cours...'
+                          : !currentUser && selectedService === 'Estimation ou demande de devis sur mesure'
+                          ? 'Continuer et demander le devis'
+                          : 'Envoyer ma demande'}
+                      </span>
                     </button>
                   </div>
                 </div>

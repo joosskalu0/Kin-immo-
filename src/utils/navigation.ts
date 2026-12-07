@@ -72,6 +72,24 @@ export function dispatchAppNavigate(path: string, replace = false) {
   );
 }
 
+export function buildConnexionRedirectPath(returnPath?: string | null): string {
+  const raw =
+    returnPath ||
+    (typeof window !== 'undefined'
+      ? `${window.location.pathname || '/'}${window.location.search || ''}`
+      : '/');
+  const safeNext =
+    raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/connexion') && !raw.startsWith('/inscription')
+      ? raw
+      : '/';
+  const params = new URLSearchParams();
+  if (safeNext !== '/') {
+    params.set('next', safeNext);
+  }
+  const qs = params.toString();
+  return qs ? `/connexion?${qs}` : '/connexion';
+}
+
 export function goBackOrFallback(fallbackPath = '/', onNavigate?: (path: string) => void) {
   if (typeof window !== 'undefined' && window.history.length > 1) {
     window.history.back();

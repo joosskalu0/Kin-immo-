@@ -1,0 +1,102 @@
+[
+  {
+    "id": "ch_1796643803586_599cd6",
+    "request_id": "conc_1796643803582_bcyhd",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 2 000 USD",
+    "actor_role": "client",
+    "actor_name": "Visiteur Essai",
+    "created_at": "2026-12-07T11:43:23.587Z"
+  },
+  {
+    "id": "ch_1796643862396_10e2b4",
+    "request_id": "conc_1796643862393_ai9em",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 2 000 USD",
+    "actor_role": "client",
+    "actor_name": "Visiteur Essai",
+    "created_at": "2026-12-07T11:44:22.397Z"
+  },
+  {
+    "id": "ch_1796644151137_ae4bc9",
+    "request_id": "conc_1796644151115_qqxee",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 1 800 USD",
+    "actor_role": "client",
+    "actor_name": "Lucie Visiteuse",
+    "created_at": "2026-12-07T11:49:11.137Z"
+  },
+  {
+    "id": "ch_1796644375987_eed944",
+    "request_id": "conc_1796644375958_ydv5l",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 1 800 USD",
+    "actor_role": "client",
+    "actor_name": "Lucie Visiteuse",
+    "created_at": "2026-12-07T11:52:55.987Z"
+  },
+  {
+    "id": "ch_1796644398454_376e0c",
+    "request_id": "conc_1796644398453_y50zp",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 180 000 USD",
+    "actor_role": "client",
+    "actor_name": "Nadine Reprise",
+    "created_at": "2026-12-07T11:53:18.455Z"
+  },
+  {
+    "id": "ch_1796644525200_0db934",
+    "request_id": "conc_1796644525168_ph1tj",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 1 800 USD",
+    "actor_role": "client",
+    "actor_name": "Lucie Visiteuse",
+    "created_at": "2026-12-07T11:55:25.200Z"
+  },
+  {
+    "id": "ch_1796644546638_66a28e",
+    "request_id": "conc_1796644546624_iy0g0",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 180 000 USD",
+    "actor_role": "client",
+    "actor_name": "Nadine Reprise",
+    "created_at": "2026-12-07T11:55:46.638Z"
+  },
+  {
+    "id": "ch_1796644669799_0aba6d",
+    "request_id": "conc_1796644669777_4y5b0",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 1 800 USD",
+    "actor_role": "client",
+    "actor_name": "Lucie Visiteuse",
+    "created_at": "2026-12-07T11:57:49.800Z"
+  },
+  {
+    "id": "ch_1796644690237_bc1844",
+    "request_id": "conc_1796644690235_sdbg1",
+    "event_type": "created",
+    "label": "Demande créée (Estimation ou demande de devis sur mesure)",
+    "details": "Gombe · Budget 180 000 USD",
+    "actor_role": "client",
+    "actor_name": "Nadine Reprise",
+    "created_at": "2026-12-07T11:58:10.237Z"
+  },
+  {
+    "id": "ch_1796644761921_e8bff3",
+    "request_id": "conc_1796644761918_mehq0",
+    "event_type": "created",
+    "label": "Demande créée (Recherche de bien sur mesure)",
+    "details": "Gombe · Budget 2 000 USD",
+    "actor_role": "client",
+    "actor_name": "Visiteur Essai",
+    "created_at": "2026-12-07T11:59:21.921Z"
+  }
+]
