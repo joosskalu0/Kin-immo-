@@ -9,6 +9,44 @@ import { v2 as cloudinary } from "cloudinary";
 import multer from "multer";
 
 // src/utils/conciergerieValidation.ts
+var CONCIERGE_SERVICES_P2 = [
+  {
+    id: "custom_search",
+    label: "Recherche de bien sur mesure",
+    shortLabel: "Recherche sur mesure",
+    description: "S\xE9lection cibl\xE9e de biens selon votre commune, votre budget et vos crit\xE8res.",
+    budgetHintUsd: "Ex : 1500 USD/mois ou 250000 USD"
+  },
+  {
+    id: "accompanied_visit",
+    label: "Visite accompagn\xE9e",
+    shortLabel: "Visite accompagn\xE9e",
+    description: "Organisation et accompagnement terrain avec un conseiller d\xE9di\xE9 \xE0 Kinshasa.",
+    budgetHintUsd: "Ex : 1200 USD (budget du bien cibl\xE9)"
+  },
+  {
+    id: "document_verification",
+    label: "V\xE9rification de documents",
+    shortLabel: "V\xE9rification documents",
+    description: "Contr\xF4le pr\xE9liminaire des pi\xE8ces fonci\xE8res et pi\xE8ces d\u2019identit\xE9 avant engagement.",
+    budgetHintUsd: "Ex : 50000 USD (valeur de l\u2019op\xE9ration)"
+  },
+  {
+    id: "legal_notary",
+    label: "Mise en relation avec un juriste ou un notaire",
+    shortLabel: "Juriste / Notaire",
+    description: "Orientation vers un professionnel du droit immobilier ou notaire partenaire.",
+    budgetHintUsd: "Ex : 100000 USD (montant de la transaction)"
+  },
+  {
+    id: "other",
+    label: "Autre demande",
+    shortLabel: "Autre demande",
+    description: "Estimation, gestion locative, relocation ou accompagnement sp\xE9cifique.",
+    budgetHintUsd: "Ex : 1000 USD"
+  }
+];
+var CONCIERGERIE_SERVICES = CONCIERGE_SERVICES_P2.map((s) => s.label);
 var CONCIERGERIE_PROJETS = [
   "Acheter",
   "Louer",
@@ -25,11 +63,68 @@ var CONCIERGERIE_TYPES_BIEN = [
   "Local commercial",
   "Autre"
 ];
+function normalizeConciergeStatusP2(rawStatus) {
+  const s = String(rawStatus || "").trim().toLowerCase();
+  if (!s || s === "new" || s === "nouveau" || s === "nouvelle") return "nouvelle";
+  if (s === "en_cours" || s === "en cours" || s === "searching" || s === "visit_scheduled" || s === "negotiation") {
+    return "en_cours";
+  }
+  if (s === "proposition_envoyee" || s === "proposition envoy\xE9e" || s === "proposition envoyee" || s === "properties_found") {
+    return "proposition_envoyee";
+  }
+  if (s === "terminee" || s === "termin\xE9e" || s === "completed" || s === "traite") {
+    return "terminee";
+  }
+  if (s === "annulee" || s === "annul\xE9e" || s === "cancelled" || s === "archive") {
+    return "annulee";
+  }
+  return "nouvelle";
+}
+function normalizeServiceLabel(rawService) {
+  const raw = String(rawService || "").trim();
+  if (!raw) return "Recherche de bien sur mesure";
+  const low = raw.toLowerCase();
+  if (low.includes("sur mesure") || low.includes("recherche de bien")) return "Recherche de bien sur mesure";
+  if (low.includes("visite")) return "Visite accompagn\xE9e";
+  if (low.includes("document") || low.includes("v\xE9rification") || low.includes("verification")) {
+    return "V\xE9rification de documents";
+  }
+  if (low.includes("juriste") || low.includes("notaire")) {
+    return "Mise en relation avec un juriste ou un notaire";
+  }
+  if (low.includes("autre")) return "Autre demande";
+  return "Recherche de bien sur mesure";
+}
 function sanitizeString(val) {
   if (typeof val !== "string") return "";
   return val.trim().replace(/[<>]/g, "");
 }
+function normalizePhoneKey(phone) {
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00243") && digits.length > 9) return digits.slice(-9);
+  if (digits.startsWith("243") && digits.length >= 11) return digits.slice(-9);
+  if (digits.startsWith("0") && digits.length >= 9) return digits.slice(-9);
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
 var EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+function inferProjectFromDescription(description) {
+  const low = description.toLowerCase();
+  if (/\b(louer|location|loyer|mensuel|bail|studio|meubl[ée])\b/.test(low)) return "Louer";
+  if (/\b(terrain|parcelle|concession|hectare)\b/.test(low)) return "Trouver un terrain";
+  if (/\b(bureau|commercial|magasin|boutique|entrep[ôo]t)\b/.test(low)) return "Trouver un local commercial";
+  return "Acheter";
+}
+function inferPropertyTypeFromDescription(description) {
+  const low = description.toLowerCase();
+  if (/\bvilla\b/.test(low)) return "Villa";
+  if (/\b(appartement|appart|studio|penthouse)\b/.test(low)) return "Appartement";
+  if (/\bmaison\b/.test(low)) return "Maison";
+  if (/\b(terrain|parcelle|concession)\b/.test(low)) return "Terrain";
+  if (/\bbureau\b/.test(low)) return "Bureau";
+  if (/\b(local|commercial|magasin|boutique|entrep[ôo]t)\b/.test(low)) return "Local commercial";
+  return "Autre";
+}
 function validateConciergerieRequest(input) {
   const errors = {};
   if (!input || typeof input !== "object") {
@@ -38,133 +133,113 @@ function validateConciergerieRequest(input) {
       errors: { _global: "Les donn\xE9es transmises sont invalides ou manquantes." }
     };
   }
-  const rawProjet = input.project_type || input.projet;
-  const projet = sanitizeString(rawProjet);
-  if (!projet) {
-    errors.projet = "Veuillez s\xE9lectionner votre projet immobilier.";
-  } else if (!CONCIERGERIE_PROJETS.includes(projet)) {
-    errors.projet = `Le projet "${projet}" n'est pas reconnu par le service Conciergerie.`;
+  const clientInput = input.client || input;
+  const rawService = input.service_type || input.serviceType || (Array.isArray(input.services) ? input.services[0] : input.services);
+  const serviceType = normalizeServiceLabel(rawService);
+  const nomComplet = sanitizeString(
+    input.full_name || clientInput.nomComplet || clientInput.nom || clientInput.fullName
+  );
+  if (!nomComplet) {
+    errors.nomComplet = "Veuillez saisir votre nom complet.";
+  } else if (nomComplet.length < 2) {
+    errors.nomComplet = "Le nom doit comporter au moins 2 caract\xE8res.";
+  } else if (nomComplet.length > 120) {
+    errors.nomComplet = "Le nom ne doit pas d\xE9passer 120 caract\xE8res.";
   }
-  const rawType = input.property_type || input.typeBien;
-  const typeBien = sanitizeString(rawType);
-  if (!typeBien) {
-    errors.typeBien = "Veuillez s\xE9lectionner le type de bien recherch\xE9.";
-  } else if (!CONCIERGERIE_TYPES_BIEN.includes(typeBien)) {
-    errors.typeBien = `Le type de bien "${typeBien}" n'est pas valide.`;
+  const telephone = sanitizeString(input.phone || clientInput.telephone || clientInput.phone);
+  if (!telephone) {
+    errors.telephone = "Le num\xE9ro de t\xE9l\xE9phone est obligatoire pour suivre votre dossier.";
+  } else {
+    const digits = telephone.replace(/\D/g, "");
+    if (digits.length < 7 || digits.length > 16) {
+      errors.telephone = "Veuillez saisir un num\xE9ro de t\xE9l\xE9phone valide (ex: +243 81 234 5678).";
+    }
   }
   const commune = sanitizeString(input.localisation?.commune || input.commune);
   const quartier = sanitizeString(input.localisation?.quartier || input.quartier);
   if (!commune) {
-    errors.commune = "Veuillez indiquer la commune cibl\xE9e \xE0 Kinshasa.";
+    errors.commune = "Veuillez choisir la commune concern\xE9e.";
   } else if (commune.length > 100) {
     errors.commune = "Le nom de la commune ne doit pas d\xE9passer 100 caract\xE8res.";
   }
-  if (quartier && quartier.length > 100) {
-    errors.quartier = "Le quartier ne doit pas d\xE9passer 100 caract\xE8res.";
-  }
   const budgetRawMin = input.budget_min !== void 0 ? input.budget_min : input.budget?.min !== void 0 ? input.budget?.min : input.budgetMin;
-  const budgetRawMax = input.budget_max !== void 0 ? input.budget_max : input.budget?.max !== void 0 ? input.budget?.max : input.budgetMax;
+  const budgetRawMax = input.budget_max !== void 0 ? input.budget_max : input.budget?.max !== void 0 ? input.budget?.max : input.budgetMax ?? input.budgetAmount;
   const devise = sanitizeString(input.currency || input.budget?.devise || input.devise || "USD").toUpperCase();
   if (devise !== "USD" && devise !== "CDF") {
     errors.devise = "La devise doit \xEAtre USD ou CDF.";
   }
-  let minBudgetNum = void 0;
-  if (budgetRawMin !== void 0 && budgetRawMin !== null && budgetRawMin !== "") {
-    const parsedMin = Number(budgetRawMin);
-    if (isNaN(parsedMin) || parsedMin < 0) {
-      errors.budgetMin = "Le budget minimum doit \xEAtre un montant positif.";
+  let minBudgetNum;
+  if (budgetRawMin !== void 0 && budgetRawMin !== null && String(budgetRawMin).trim() !== "") {
+    const cleaned = Number(String(budgetRawMin).replace(/[\s,]/g, ""));
+    if (Number.isNaN(cleaned) || cleaned < 0) {
+      errors.budgetMin = "Le budget minimum doit \xEAtre positif.";
     } else {
-      minBudgetNum = parsedMin;
+      minBudgetNum = cleaned;
     }
   }
-  let maxBudgetNum = void 0;
-  if (budgetRawMax === void 0 || budgetRawMax === null || budgetRawMax === "") {
-    errors.budgetMax = "Veuillez renseigner un budget maximum estim\xE9.";
+  let maxBudgetNum;
+  if (budgetRawMax === void 0 || budgetRawMax === null || String(budgetRawMax).trim() === "") {
+    errors.budgetMax = "Veuillez indiquer votre budget.";
   } else {
-    const parsedMax = Number(budgetRawMax);
-    if (isNaN(parsedMax) || parsedMax <= 0) {
-      errors.budgetMax = "Le budget maximum doit \xEAtre sup\xE9rieur \xE0 z\xE9ro.";
+    const cleanedMax = Number(String(budgetRawMax).replace(/[\s,]/g, ""));
+    if (Number.isNaN(cleanedMax) || cleanedMax <= 0) {
+      errors.budgetMax = "Le budget doit \xEAtre sup\xE9rieur \xE0 z\xE9ro.";
     } else {
-      maxBudgetNum = parsedMax;
+      maxBudgetNum = cleanedMax;
     }
   }
   if (minBudgetNum !== void 0 && maxBudgetNum !== void 0 && minBudgetNum > maxBudgetNum) {
     errors.budgetMax = "Le budget maximum doit \xEAtre sup\xE9rieur ou \xE9gal au budget minimum.";
   }
+  const description = sanitizeString(
+    input.description ?? input.notes ?? clientInput.message ?? clientInput.messageSupplementaire ?? ""
+  );
+  if (!description || description.length < 5) {
+    errors.message = "Veuillez d\xE9crire bri\xE8vement votre besoin (au moins 5 caract\xE8res).";
+  } else if (description.length > 2500) {
+    errors.message = "La description ne doit pas d\xE9passer 2500 caract\xE8res.";
+  }
+  const rawProjet = sanitizeString(input.project_type || input.projet || "");
+  const projet = rawProjet && CONCIERGERIE_PROJETS.includes(rawProjet) ? rawProjet : inferProjectFromDescription(description);
+  const rawType = sanitizeString(input.property_type || input.typeBien || "");
+  const typeBien = rawType && CONCIERGERIE_TYPES_BIEN.includes(rawType) ? rawType : inferPropertyTypeFromDescription(description);
+  const email = sanitizeString(input.email || clientInput.email || clientInput.adresseEmail || "");
+  if (email && !EMAIL_REGEX.test(email)) {
+    errors.email = "Le format de l'adresse e-mail est invalide.";
+  }
+  const whatsapp = sanitizeString(input.whatsapp || clientInput.whatsapp || clientInput.whatsApp || "");
   const chambresRaw = input.bedrooms ?? input.caracteristiques?.chambres ?? input.chambres;
-  const sallesDeBainRaw = input.bathrooms ?? input.caracteristiques?.sallesDeBain ?? input.sallesDeBain;
-  const parkingRaw = input.parking !== void 0 ? input.parking : input.caracteristiques?.parking;
-  const meubleRaw = input.furnished !== void 0 ? input.furnished : input.caracteristiques?.meuble;
-  let chambresNum = void 0;
-  if (chambresRaw !== void 0 && chambresRaw !== null && chambresRaw !== "") {
+  let chambresNum;
+  if (chambresRaw !== void 0 && chambresRaw !== null && String(chambresRaw).trim() !== "") {
     const parsed = parseInt(String(chambresRaw), 10);
-    if (isNaN(parsed) || parsed < 0) {
-      errors.chambres = "Le nombre de chambres doit \xEAtre un nombre entier positif.";
-    } else {
+    if (!Number.isNaN(parsed) && parsed >= 0) {
       chambresNum = parsed;
     }
   }
-  let sallesDeBainNum = void 0;
-  if (sallesDeBainRaw !== void 0 && sallesDeBainRaw !== null && sallesDeBainRaw !== "") {
+  const sallesDeBainRaw = input.bathrooms ?? input.caracteristiques?.sallesDeBain ?? input.sallesDeBain;
+  let sallesDeBainNum;
+  if (sallesDeBainRaw !== void 0 && sallesDeBainRaw !== null && String(sallesDeBainRaw).trim() !== "") {
     const parsed = parseInt(String(sallesDeBainRaw), 10);
-    if (isNaN(parsed) || parsed < 0) {
-      errors.sallesDeBain = "Le nombre de salles d'eau doit \xEAtre un nombre entier positif.";
-    } else {
+    if (!Number.isNaN(parsed) && parsed >= 0) {
       sallesDeBainNum = parsed;
     }
   }
+  const parkingRaw = input.parking !== void 0 ? input.parking : input.caracteristiques?.parking;
+  const meubleRaw = input.furnished !== void 0 ? input.furnished : input.caracteristiques?.meuble;
   const parkingBool = parkingRaw === true || parkingRaw === "oui" || parkingRaw === "true";
   const meubleBool = meubleRaw === true || meubleRaw === "oui" || meubleRaw === "true";
-  const servicesRaw = input.services || [];
-  let servicesList = [];
-  if (Array.isArray(servicesRaw) && servicesRaw.length > 0) {
-    servicesList = servicesRaw.map((s) => sanitizeString(s)).filter(Boolean);
-  } else if (typeof servicesRaw === "string" && servicesRaw.trim()) {
-    servicesList = [sanitizeString(servicesRaw)];
-  }
-  if (servicesList.length === 0) {
-    servicesList = ["Recherche de biens"];
-  }
-  const clientInput = input.client || input;
-  const nomComplet = sanitizeString(input.full_name || clientInput.nomComplet || clientInput.nom || clientInput.fullName);
-  const telephone = sanitizeString(input.phone || clientInput.telephone || clientInput.phone);
-  const whatsapp = sanitizeString(input.whatsapp || clientInput.whatsapp || clientInput.whatsApp);
-  const email = sanitizeString(input.email || clientInput.email || clientInput.adresseEmail);
-  const message = sanitizeString(input.description || clientInput.message || clientInput.messageSupplementaire);
-  if (!nomComplet) {
-    errors.nomComplet = "Votre nom complet est obligatoire.";
-  } else if (nomComplet.length < 2) {
-    errors.nomComplet = "Le nom doit comporter au moins 2 caract\xE8res.";
-  } else if (nomComplet.length > 100) {
-    errors.nomComplet = "Le nom ne doit pas d\xE9passer 100 caract\xE8res.";
-  }
-  if (!telephone) {
-    errors.telephone = "Le num\xE9ro de t\xE9l\xE9phone est obligatoire.";
-  } else {
-    const cleanPhone = telephone.replace(/[\s\-\.\(\)]/g, "");
-    if (cleanPhone.length < 7 || cleanPhone.length > 20) {
-      errors.telephone = "Veuillez saisir un num\xE9ro de t\xE9l\xE9phone valide (ex: +243 81 234 5678).";
+  const servicesList = [serviceType];
+  if (Array.isArray(input.services)) {
+    for (const s of input.services) {
+      const clean = sanitizeString(s);
+      if (clean && !servicesList.includes(clean)) {
+        servicesList.push(clean);
+      }
     }
-  }
-  if (whatsapp) {
-    const cleanWa = whatsapp.replace(/[\s\-\.\(\)]/g, "");
-    if (cleanWa.length < 7 || cleanWa.length > 20) {
-      errors.whatsapp = "Le num\xE9ro WhatsApp renseign\xE9 est invalide (ex: +243 84 529 4616).";
-    }
-  }
-  if (!email) {
-    errors.email = "L'adresse e-mail est obligatoire.";
-  } else if (!EMAIL_REGEX.test(email)) {
-    errors.email = "Le format de l'adresse e-mail est invalide (ex: nom@domaine.com).";
-  } else if (email.length > 120) {
-    errors.email = "L'adresse e-mail ne doit pas d\xE9passer 120 caract\xE8res.";
-  }
-  if (message && message.length > 2500) {
-    errors.message = "Le message ne doit pas d\xE9passer 2500 caract\xE8res.";
   }
   const isValid = Object.keys(errors).length === 0;
   const sanitized = isValid ? {
-    // Champs exacts de la table concierge_requests :
+    service_type: serviceType,
     project_type: projet,
     property_type: typeBien,
     commune,
@@ -177,15 +252,14 @@ function validateConciergerieRequest(input) {
     parking: parkingBool,
     furnished: meubleBool,
     services: servicesList,
-    description: message || null,
+    description,
     full_name: nomComplet,
     phone: telephone,
-    whatsapp: whatsapp || null,
-    email: email.toLowerCase(),
-    status: "new",
+    whatsapp: whatsapp || telephone,
+    email: email ? email.toLowerCase() : "",
+    status: "nouvelle",
     user_id: input.user_id || null,
     assigned_agent_id: input.assigned_agent_id || null,
-    // Compatibilité UI existante :
     projet,
     typeBien,
     localisation: {
@@ -206,9 +280,9 @@ function validateConciergerieRequest(input) {
     client: {
       nomComplet,
       telephone,
-      whatsapp: whatsapp || void 0,
-      email: email.toLowerCase(),
-      message: message || void 0
+      whatsapp: whatsapp || telephone,
+      email: email ? email.toLowerCase() : void 0,
+      message: description
     }
   } : void 0;
   return {
@@ -221,25 +295,84 @@ function validateConciergerieRequest(input) {
 // src/utils/propertyMatching.ts
 function normalizeStr(val) {
   if (!val) return "";
-  return val.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  return String(val).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
 }
 var TYPE_EQUIVALENCES = {
-  appartement: ["apartment", "penthouse", "appartement"],
-  apartment: ["apartment", "penthouse", "appartement"],
+  appartement: ["apartment", "penthouse", "appartement", "studio"],
+  apartment: ["apartment", "penthouse", "appartement", "studio"],
   penthouse: ["penthouse", "apartment", "appartement"],
+  studio: ["apartment", "appartement", "studio"],
   villa: ["villa", "house", "maison"],
   maison: ["house", "villa", "maison"],
   house: ["house", "villa", "maison"],
-  terrain: ["land", "terrain"],
-  land: ["land", "terrain"],
+  terrain: ["land", "terrain", "parcelle"],
+  land: ["land", "terrain", "parcelle"],
   bureau: ["office", "commercial", "bureau"],
   office: ["office", "commercial", "bureau"],
   "local commercial": ["commercial", "office", "local commercial"],
   commercial: ["commercial", "office", "local commercial"]
 };
+var NEARBY_COMMUNES = {
+  gombe: ["lingwala", "barumbu", "kintambo", "ngaliema"],
+  ngaliema: ["kintambo", "gombe", "mont-ngafula", "bandalungwa"],
+  limete: ["kalamu", "matete", "barumbu", "masina", "ndjili"],
+  kintambo: ["ngaliema", "gombe", "bandalungwa"],
+  "mont-ngafula": ["ngaliema", "lemba", "selembao"],
+  bandalungwa: ["kintambo", "ngaliema", "kasa-vubu", "lingwala"],
+  lemba: ["limete", "matete", "mont-ngafula", "kisenso"]
+};
+var FEATURE_KEYWORDS = [
+  "piscine",
+  "meuble",
+  "jardin",
+  "parking",
+  "garage",
+  "generateur",
+  "groupe",
+  "securite",
+  "gardien",
+  "climatisation",
+  "forage",
+  "fleuve",
+  "terrasse",
+  "titre",
+  "certificat"
+];
+function extractSignalsFromDescription(description) {
+  const norm = normalizeStr(description);
+  let inferredIntent = null;
+  if (/\b(louer|location|loyer|mensuel|par mois|bail)\b/.test(norm)) {
+    inferredIntent = "for-rent";
+  } else if (/\b(acheter|achat|vente|vendre|acquerir)\b/.test(norm)) {
+    inferredIntent = "for-sale";
+  }
+  let inferredType = null;
+  if (/\bvilla\b/.test(norm)) inferredType = "villa";
+  else if (/\b(appartement|appart|studio|penthouse)\b/.test(norm)) inferredType = "apartment";
+  else if (/\bmaison\b/.test(norm)) inferredType = "house";
+  else if (/\b(terrain|parcelle|concession)\b/.test(norm)) inferredType = "land";
+  else if (/\bbureau\b/.test(norm)) inferredType = "office";
+  else if (/\b(local|commercial|magasin|boutique|entrepot)\b/.test(norm)) inferredType = "commercial";
+  let inferredBedrooms = null;
+  const chMatch = norm.match(/(\d+)\s*(?:chambre|chambres|ch\b|pieces)/);
+  if (chMatch) {
+    const n = parseInt(chMatch[1], 10);
+    if (!Number.isNaN(n) && n > 0 && n <= 20) inferredBedrooms = n;
+  }
+  const keywords = FEATURE_KEYWORDS.filter((kw) => norm.includes(kw));
+  return { inferredIntent, inferredType, inferredBedrooms, keywords, norm };
+}
+function resolveRequestIntent(request, descSignals) {
+  const rawProject = normalizeStr(request.project_type || request.projet);
+  if (rawProject === "rent" || rawProject === "louer" || rawProject.includes("location")) return "for-rent";
+  if (rawProject === "sale" || rawProject === "acheter" || rawProject.includes("achat") || rawProject.includes("terrain")) {
+    return "for-sale";
+  }
+  return descSignals.inferredIntent;
+}
 function calculatePropertyMatch(request, property, exchangeRate = 2800) {
   const reasons = [];
-  const isPublished = property.published !== false;
+  const isPublished = property.published !== false && property.isSuspended !== true && property.softHiddenByPlan !== true;
   const isAvailable = property.status !== "sold";
   if (!isPublished || !isAvailable) {
     return {
@@ -249,13 +382,15 @@ function calculatePropertyMatch(request, property, exchangeRate = 2800) {
       bedroomsScore: 0,
       bathroomsScore: 0,
       totalScore: 0,
-      reasons: [
-        !isPublished ? "Annonce non publi\xE9e" : "Bien indisponible ou d\xE9j\xE0 vendu"
-      ],
+      reasons: [!isPublished ? "Annonce non publi\xE9e ou suspendue" : "Bien d\xE9j\xE0 vendu / indisponible"],
       isAvailable,
       isPublished
     };
   }
+  const descText = `${request.description || ""} ${request.notes || ""} ${request.client?.message || ""}`;
+  const descSignals = extractSignalsFromDescription(descText);
+  const reqIntent = resolveRequestIntent(request, descSignals);
+  const propIntent = property.status === "for-rent" ? "for-rent" : property.status === "for-sale" ? "for-sale" : null;
   let locationScore = 0;
   const reqCommune = normalizeStr(request.commune || request.localisation?.commune);
   const reqQuartier = normalizeStr(request.quartier || request.localisation?.quartier);
@@ -263,145 +398,131 @@ function calculatePropertyMatch(request, property, exchangeRate = 2800) {
   const propQuartier = normalizeStr(property.quartier);
   const propAddress = normalizeStr(property.address);
   const propRef = normalizeStr(property.referencePoint);
-  if (reqCommune) {
-    const isCommuneExact = propCommune.includes(reqCommune) || reqCommune.includes(propCommune);
-    const isCommuneInAddress = propAddress.includes(reqCommune) || propRef.includes(reqCommune);
-    if (isCommuneExact || isCommuneInAddress) {
-      if (reqQuartier) {
-        const isQuartierMatch = propQuartier && (propQuartier.includes(reqQuartier) || reqQuartier.includes(propQuartier)) || propAddress.includes(reqQuartier) || propRef.includes(reqQuartier);
-        if (isQuartierMatch) {
-          locationScore = 30;
-          reasons.push(`Commune (${property.commune}) et Quartier (${property.quartier || reqQuartier}) parfaitement align\xE9s (+30)`);
-        } else {
-          locationScore = 24;
-          reasons.push(`Commune exacte (${property.commune}) (+24)`);
-        }
+  if (reqCommune && !reqCommune.includes("autre")) {
+    const isCommuneExact = propCommune === reqCommune || propCommune && reqCommune && (propCommune.includes(reqCommune) || reqCommune.includes(propCommune)) || propAddress.includes(reqCommune);
+    if (isCommuneExact) {
+      locationScore = 30;
+      const quartierMatch = reqQuartier && (propQuartier && (propQuartier.includes(reqQuartier) || reqQuartier.includes(propQuartier)) || propAddress.includes(reqQuartier) || propRef.includes(reqQuartier)) || propQuartier && descSignals.norm.includes(propQuartier);
+      if (quartierMatch) {
+        locationScore = 35;
+        reasons.push(`Commune (${property.commune}) et secteur (${property.quartier || reqQuartier}) align\xE9s (+35)`);
       } else {
-        locationScore = 30;
-        reasons.push(`Commune conforme (${property.commune}) (+30)`);
+        reasons.push(`Commune exacte : ${property.commune} (+30)`);
       }
-    } else if (reqQuartier && (propAddress.includes(reqQuartier) || propRef.includes(reqQuartier))) {
-      locationScore = 15;
-      reasons.push(`Quartier ou rep\xE8re proche (${reqQuartier}) (+15)`);
-    }
-  }
-  let typeScore = 0;
-  const rawReqType = normalizeStr(request.property_type || request.typeBien);
-  const propType = normalizeStr(property.type);
-  if (!rawReqType || rawReqType === "autre") {
-    typeScore = 10;
-    reasons.push("Type de bien flexible (+10)");
-  } else {
-    const equivalents = TYPE_EQUIVALENCES[rawReqType] || [rawReqType];
-    const isTypeMatch = equivalents.some(
-      (eq) => propType === eq || propType.includes(eq) || eq.includes(propType)
-    );
-    if (isTypeMatch) {
-      typeScore = 20;
-      reasons.push(`Type de bien conforme (${property.type}) (+20)`);
     } else {
-      if (rawReqType.includes("villa") && propType.includes("house") || rawReqType.includes("appartement") && propType.includes("penthouse")) {
-        typeScore = 18;
-        reasons.push(`Type de bien tr\xE8s proche (${property.type}) (+18)`);
+      const neighbors = NEARBY_COMMUNES[reqCommune] || [];
+      if (neighbors.includes(propCommune)) {
+        locationScore = 16;
+        reasons.push(`Commune voisine de ${request.commune} : ${property.commune} (+16)`);
+      } else if (reqQuartier && (propAddress.includes(reqQuartier) || propRef.includes(reqQuartier))) {
+        locationScore = 16;
+        reasons.push(`Proche du secteur recherch\xE9 (${reqQuartier}) (+16)`);
       }
     }
+  } else {
+    locationScore = 18;
+    reasons.push(`Localisation ouverte (${property.commune}) (+18)`);
   }
   let budgetScore = 0;
   const rawBudgetMax = Number(request.budget_max || request.budget?.max || 0);
   const rawBudgetMin = Number(request.budget_min ?? request.budget?.min ?? 0);
-  const reqCurrency = (request.currency || request.budget?.devise || "USD").toUpperCase();
-  const propCurrency = (property.currency || "USD").toUpperCase();
+  const reqCurrency = String(request.currency || request.budget?.devise || "USD").toUpperCase();
+  const propCurrency = String(property.currency || "USD").toUpperCase();
   const propPrice = Number(property.price) || 0;
-  let normalizedPropertyPrice = propPrice;
+  let normalizedPrice = propPrice;
   if (reqCurrency === "CDF" && propCurrency === "USD") {
-    normalizedPropertyPrice = propPrice * exchangeRate;
+    normalizedPrice = propPrice * exchangeRate;
   } else if (reqCurrency === "USD" && propCurrency === "CDF") {
-    normalizedPropertyPrice = propPrice / exchangeRate;
+    normalizedPrice = propPrice / exchangeRate;
   }
   if (rawBudgetMax <= 0) {
-    budgetScore = 25;
-    reasons.push("Budget non restreint (+25)");
-  } else {
-    if (normalizedPropertyPrice <= rawBudgetMax) {
-      if (rawBudgetMin > 0) {
-        if (normalizedPropertyPrice >= rawBudgetMin) {
-          budgetScore = 25;
-          reasons.push(
-            `Prix (${propPrice.toLocaleString()} ${propCurrency}) dans la fourchette client (+25)`
-          );
-        } else if (normalizedPropertyPrice >= rawBudgetMin * 0.75) {
-          budgetScore = 22;
-          reasons.push(
-            `Prix (${propPrice.toLocaleString()} ${propCurrency}) tr\xE8s avantageux (+22)`
-          );
-        } else {
-          budgetScore = 18;
-          reasons.push(
-            `Prix inf\xE9rieur au budget minimum estim\xE9 (+18)`
-          );
-        }
+    budgetScore = 20;
+    reasons.push("Budget ouvert (+20)");
+  } else if (normalizedPrice > 0) {
+    if (normalizedPrice <= rawBudgetMax) {
+      if (rawBudgetMin > 0 && normalizedPrice < rawBudgetMin * 0.65) {
+        budgetScore = 20;
+        reasons.push(`Prix tr\xE8s inf\xE9rieur au seuil (${propPrice.toLocaleString()} ${propCurrency}) (+20)`);
       } else {
-        budgetScore = 25;
-        reasons.push(
-          `Prix (${propPrice.toLocaleString()} ${propCurrency}) respecte le plafond de ${rawBudgetMax.toLocaleString()} ${reqCurrency} (+25)`
-        );
+        budgetScore = 30;
+        reasons.push(`Dans votre budget (${propPrice.toLocaleString()} ${propCurrency}) (+30)`);
       }
-    } else if (normalizedPropertyPrice <= rawBudgetMax * 1.1) {
-      budgetScore = 14;
-      reasons.push(
-        `Prix l\xE9g\xE8rement sup\xE9rieur (+10% max) n\xE9gociable (+14)`
-      );
+    } else if (normalizedPrice <= rawBudgetMax * 1.15) {
+      budgetScore = 18;
+      reasons.push(`L\xE9g\xE8rement au-dessus (+15 % max, n\xE9gociable) (+18)`);
+    } else if (normalizedPrice <= rawBudgetMax * 1.3) {
+      budgetScore = 8;
+      reasons.push(`Proche du plafond budg\xE9taire (+8)`);
     }
+  }
+  let typeScore = 0;
+  const rawReqType = normalizeStr(request.property_type || request.typeBien);
+  const effectiveReqType = rawReqType && rawReqType !== "autre" ? rawReqType : descSignals.inferredType || "";
+  const propType = normalizeStr(property.type);
+  if (!effectiveReqType) {
+    typeScore += 10;
+    reasons.push(`Type disponible : ${property.type} (+10)`);
+  } else {
+    const equivalents = TYPE_EQUIVALENCES[effectiveReqType] || [effectiveReqType];
+    const isExactType = equivalents.some((eq) => propType === eq || propType.includes(eq) || eq.includes(propType));
+    if (isExactType) {
+      typeScore += 15;
+      reasons.push(`Type conforme : ${property.type} (+15)`);
+    } else if (effectiveReqType.includes("villa") && propType.includes("house") || effectiveReqType.includes("appart") && propType.includes("penthouse")) {
+      typeScore += 12;
+      reasons.push(`Type proche : ${property.type} (+12)`);
+    }
+  }
+  let intentConflict = false;
+  if (reqIntent && propIntent) {
+    if (reqIntent === propIntent) {
+      typeScore += 5;
+      reasons.push(reqIntent === "for-rent" ? "Offre en location (+5)" : "Offre en vente (+5)");
+    } else {
+      intentConflict = true;
+    }
+  } else {
+    typeScore += 3;
+  }
+  const propFullText = normalizeStr(
+    `${property.title || ""} ${property.description || ""} ${(property.amenities || []).join(" ")}`
+  );
+  const matchedKeywords = descSignals.keywords.filter((kw) => propFullText.includes(kw));
+  if (matchedKeywords.length > 0) {
+    const kwPoints = Math.min(5, matchedKeywords.length * 2 + 1);
+    typeScore += kwPoints;
+    reasons.push(`Crit\xE8res trouv\xE9s : ${matchedKeywords.slice(0, 3).join(", ")} (+${kwPoints})`);
   }
   let bedroomsScore = 0;
-  const reqBedrooms = request.bedrooms ?? request.caracteristiques?.chambres ?? null;
-  const propBedrooms = property.bedrooms || 0;
-  const isNonResidential = ["land", "terrain", "office", "bureau", "commercial", "local commercial"].some(
-    (t) => rawReqType.includes(t) || propType.includes(t)
+  const reqBedrooms = request.bedrooms ?? request.caracteristiques?.chambres ?? descSignals.inferredBedrooms ?? null;
+  const propBedrooms = Number(property.bedrooms || 0);
+  const isNonResidential = ["land", "terrain", "office", "bureau", "commercial"].some(
+    (t) => effectiveReqType.includes(t) || propType.includes(t)
   );
   if (reqBedrooms === null || reqBedrooms === void 0 || reqBedrooms <= 0 || isNonResidential) {
-    bedroomsScore = 15;
-    reasons.push("Crit\xE8re chambres non restrictif / adapt\xE9 (+15)");
-  } else {
-    if (propBedrooms === reqBedrooms) {
-      bedroomsScore = 15;
-      reasons.push(`Nombre de chambres exact (${propBedrooms} ch.) (+15)`);
-    } else if (propBedrooms > reqBedrooms) {
-      bedroomsScore = 13;
-      reasons.push(`Espace suppl\xE9mentaire (${propBedrooms} ch. au lieu de ${reqBedrooms}) (+13)`);
-    } else if (propBedrooms === reqBedrooms - 1) {
-      bedroomsScore = 7;
-      reasons.push(`1 chambre en moins (${propBedrooms} au lieu de ${reqBedrooms}) (+7)`);
-    }
+    bedroomsScore = 6;
+  } else if (propBedrooms >= reqBedrooms) {
+    bedroomsScore = 6;
+    reasons.push(`${propBedrooms} chambre${propBedrooms > 1 ? "s" : ""} (+6)`);
+  } else if (propBedrooms === reqBedrooms - 1) {
+    bedroomsScore = 3;
+    reasons.push(`${propBedrooms} ch. (1 de moins que demand\xE9) (+3)`);
   }
-  let bathroomsScore = 0;
-  const reqBathrooms = request.bathrooms ?? request.caracteristiques?.sallesDeBain ?? null;
-  const propBathrooms = property.bathrooms || 0;
-  if (reqBathrooms === null || reqBathrooms === void 0 || reqBathrooms <= 0 || isNonResidential) {
-    bathroomsScore = 10;
-    reasons.push("Crit\xE8re salles de bain flexible (+10)");
-  } else {
-    if (propBathrooms === reqBathrooms) {
-      bathroomsScore = 10;
-      reasons.push(`Nombre de salles de bain exact (${propBathrooms} sdb) (+10)`);
-    } else if (propBathrooms > reqBathrooms) {
-      bathroomsScore = 10;
-      reasons.push(`Salles d'eau g\xE9n\xE9reuses (${propBathrooms} sdb) (+10)`);
-    } else if (propBathrooms === reqBathrooms - 1) {
-      bathroomsScore = 5;
-      reasons.push(`1 salle de bain en moins (${propBathrooms} au lieu de ${reqBathrooms}) (+5)`);
-    }
+  let qualityScore = 0;
+  if (Array.isArray(property.images) && property.images.length > 0) qualityScore += 2;
+  if (property.featured || (property.viewsCount || 0) > 0) qualityScore += 2;
+  let rawTotal = locationScore + typeScore + budgetScore + bedroomsScore + qualityScore;
+  if (intentConflict) {
+    rawTotal = Math.max(0, rawTotal - 35);
+    reasons.push("Type de transaction diff\xE9rent (vente vs location)");
   }
-  const totalScore = Math.min(
-    100,
-    Math.round(locationScore + typeScore + budgetScore + bedroomsScore + bathroomsScore)
-  );
+  const totalScore = Math.min(100, Math.round(rawTotal));
   return {
     locationScore,
     typeScore,
     budgetScore,
     bedroomsScore,
-    bathroomsScore,
+    bathroomsScore: qualityScore,
     totalScore,
     reasons,
     isAvailable,
@@ -409,7 +530,7 @@ function calculatePropertyMatch(request, property, exchangeRate = 2800) {
   };
 }
 function findMatchingProperties(request, properties, options = {}) {
-  const { minScore = 20, limit = 20, exchangeRate = 2800 } = options;
+  const { minScore = 25, limit = 20, exchangeRate = 2800 } = options;
   const safeProperties = Array.isArray(properties) ? properties : [];
   const results = [];
   for (const property of safeProperties) {
@@ -424,12 +545,8 @@ function findMatchingProperties(request, properties, options = {}) {
     }
   }
   results.sort((a, b) => {
-    if (b.score !== a.score) {
-      return b.score - a.score;
-    }
-    if (b.property.featured !== a.property.featured) {
-      return b.property.featured ? 1 : -1;
-    }
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.property.featured !== a.property.featured) return b.property.featured ? 1 : -1;
     return (b.property.viewsCount || 0) - (a.property.viewsCount || 0);
   });
   return results.slice(0, limit);
@@ -2695,6 +2812,64 @@ function validatePasswordPolicy(password, context) {
     label
   };
 }
+var ROLE_PERMISSIONS_MAP = {
+  user: [
+    "listings:read",
+    "favorites:manage",
+    "alerts:manage",
+    "concierge:create",
+    "profile:update"
+  ],
+  owner: [
+    "listings:read",
+    "listings:create",
+    "listings:update_own",
+    "favorites:manage",
+    "alerts:manage",
+    "concierge:create",
+    "profile:update"
+  ],
+  agent: [
+    "listings:read",
+    "listings:create",
+    "listings:update_own",
+    "boosts:order",
+    "leads:manage",
+    "visits:manage",
+    "pro:access",
+    "concierge:manage_assigned",
+    "profile:update"
+  ],
+  agency: [
+    "listings:read",
+    "listings:create",
+    "listings:manage_agency",
+    "boosts:order",
+    "leads:manage",
+    "visits:manage",
+    "pro:access",
+    "team:manage",
+    "profile:update"
+  ],
+  admin: [
+    "*",
+    "admin:access",
+    "users:manage",
+    "listings:moderate",
+    "billing:manage",
+    "concierge:manage_all",
+    "settings:manage",
+    "trust:manage"
+  ]
+};
+function getRolesAndPermissions(role) {
+  const cleanRole = String(role || "user").trim().toLowerCase() || "user";
+  const permissions = ROLE_PERMISSIONS_MAP[cleanRole] || ROLE_PERMISSIONS_MAP.user;
+  return {
+    roles: [cleanRole],
+    permissions: [...permissions]
+  };
+}
 
 // server/authSecurity.ts
 var BCRYPT_COST = 12;
@@ -3072,6 +3247,11 @@ function getAuthenticatedUserFromCookies(req, users) {
     }
     const user = users.find((u) => u.id === decoded.sub);
     if (!user) return null;
+    const lastActiveMs = new Date(session.lastActiveAt || 0).getTime();
+    if (!Number.isFinite(lastActiveMs) || Date.now() - lastActiveMs > 3e4) {
+      session.lastActiveAt = (/* @__PURE__ */ new Date()).toISOString();
+      saveJsonArray(SESSIONS_FILE, inMemorySessions);
+    }
     return { user, sessionId: session.id };
   } catch {
     return null;
@@ -3131,6 +3311,125 @@ function listActiveSessionsForUser(userId, currentSessionId) {
     expiresAt: s.expiresAt,
     isCurrent: Boolean(currentSessionId && s.id === currentSessionId)
   }));
+}
+var ONLINE_SESSION_THRESHOLD_MS = 5 * 60 * 1e3;
+function parseDeviceSummary(rawUserAgent) {
+  const ua = String(rawUserAgent || "").trim();
+  const lower = ua.toLowerCase();
+  let browser = "Navigateur Web";
+  if (/edg\//i.test(ua)) browser = "Edge";
+  else if (/opr\//i.test(ua) || /opera/i.test(lower)) browser = "Opera";
+  else if (/firefox|fxios/i.test(lower)) browser = "Firefox";
+  else if (/samsungbrowser/i.test(lower)) browser = "Samsung Internet";
+  else if (/chrome|crios|headlesschrome/i.test(lower)) browser = "Chrome";
+  else if (/safari/i.test(lower)) browser = "Safari";
+  let os = "Appareil inconnu";
+  let deviceType = "desktop";
+  if (/ipad|tablet/i.test(lower)) {
+    os = "iPadOS / Tablette";
+    deviceType = "tablet";
+  } else if (/iphone/i.test(lower)) {
+    os = "iPhone";
+    deviceType = "mobile";
+  } else if (/android/i.test(lower)) {
+    os = "Android";
+    deviceType = /mobile/i.test(lower) ? "mobile" : "tablet";
+  } else if (/windows/i.test(lower)) {
+    os = "Windows";
+    deviceType = "desktop";
+  } else if (/mac os x|macintosh/i.test(lower)) {
+    os = "macOS";
+    deviceType = "desktop";
+  } else if (/linux/i.test(lower)) {
+    os = "Linux";
+    deviceType = "desktop";
+  }
+  return {
+    label: os === "Appareil inconnu" ? browser : `${browser} \xB7 ${os}`,
+    deviceType,
+    browser,
+    os
+  };
+}
+function listConnectedUsersForAdmin(users, nowMs = Date.now()) {
+  pruneExpiredAuthData();
+  const userById = /* @__PURE__ */ new Map();
+  for (const u of users) {
+    if (u && u.id) userById.set(u.id, u);
+  }
+  const grouped = /* @__PURE__ */ new Map();
+  for (const session of inMemorySessions) {
+    if (session.revokedAt) continue;
+    const expiresMs = new Date(session.expiresAt).getTime();
+    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) continue;
+    const user = userById.get(session.userId);
+    if (!user) continue;
+    const existing = grouped.get(user.id);
+    if (existing) {
+      existing.sessions.push(session);
+    } else {
+      grouped.set(user.id, { user, sessions: [session] });
+    }
+  }
+  const connectedUsers = Array.from(grouped.values()).map(({ user, sessions }) => {
+    const sortedSessions = [...sessions].sort(
+      (a, b) => new Date(b.lastActiveAt || b.createdAt).getTime() - new Date(a.lastActiveAt || a.createdAt).getTime()
+    );
+    const devices = sortedSessions.map((s) => {
+      const parsed = parseDeviceSummary(s.userAgent);
+      const lastActiveStr = s.lastActiveAt || s.createdAt;
+      const lastActiveMs = new Date(lastActiveStr).getTime();
+      const isOnline2 = Number.isFinite(lastActiveMs) && nowMs - lastActiveMs <= ONLINE_SESSION_THRESHOLD_MS;
+      return {
+        id: s.id,
+        label: parsed.label,
+        deviceType: parsed.deviceType,
+        browser: parsed.browser,
+        os: parsed.os,
+        lastActiveAt: lastActiveStr,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+        isOnline: isOnline2
+      };
+    });
+    const latestLastActive = devices[0]?.lastActiveAt || user.lastActiveAt || new Date(nowMs).toISOString();
+    const isOnline = devices.some((d) => d.isOnline);
+    const primaryDevice = devices[0] ? {
+      label: devices[0].label,
+      deviceType: devices[0].deviceType,
+      browser: devices[0].browser,
+      os: devices[0].os
+    } : parseDeviceSummary("");
+    return {
+      userId: user.id,
+      name: user.name || "Utilisateur Kinimmo",
+      email: user.email || null,
+      phone: user.phone || null,
+      role: user.role || "user",
+      avatar: user.avatar || "",
+      agencyName: user.agencyName || null,
+      status: isOnline ? "online" : "active",
+      lastActiveAt: latestLastActive,
+      deviceCount: devices.length,
+      primaryDevice,
+      devices
+    };
+  });
+  connectedUsers.sort((a, b) => {
+    if (a.status !== b.status) return a.status === "online" ? -1 : 1;
+    return new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
+  });
+  const onlineNowCount = connectedUsers.filter((u) => u.status === "online").length;
+  const activeSessionsCount = connectedUsers.reduce((sum, u) => sum + u.deviceCount, 0);
+  return {
+    summary: {
+      connectedUsersCount: connectedUsers.length,
+      onlineNowCount,
+      activeSessionsCount,
+      generatedAt: new Date(nowMs).toISOString()
+    },
+    connectedUsers
+  };
 }
 function createOneTimeActionToken(params) {
   pruneExpiredAuthData();
@@ -4094,6 +4393,9 @@ app.use("/og-images", express.static(path2.join(__dirname, "src/assets/images"),
 app.use("/og-images", (_req, res) => res.status(404).json({ success: false, message: "Image introuvable." }));
 var LOCAL_LEADS_FILE = path2.join(__dirname, "concierge_requests.json");
 var LOCAL_LEADS_FILE_ALT = path2.join(__dirname, "conciergerie_requests.json");
+var LOCAL_CONCIERGE_PROPOSALS_FILE = path2.join(__dirname, "concierge_proposals.json");
+var LOCAL_CONCIERGE_MESSAGES_FILE = path2.join(__dirname, "concierge_messages.json");
+var LOCAL_CONCIERGE_HISTORY_FILE = path2.join(__dirname, "concierge_history.json");
 var LOCAL_VISITS_FILE = path2.join(__dirname, "property_visits.json");
 var LOCAL_ADS_FILE = path2.join(__dirname, "advertisements.json");
 var LOCAL_SLIDES_FILE = path2.join(__dirname, "hero_slides.json");
@@ -5742,7 +6044,28 @@ function saveLocalNotifications(list) {
     console.error("Erreur \xE9criture notifications.json", e);
   }
 }
+function loadLocalJsonArray(filePath) {
+  try {
+    if (fs2.existsSync(filePath)) {
+      const parsed = JSON.parse(fs2.readFileSync(filePath, "utf-8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {
+    console.error(`Erreur lecture ${path2.basename(filePath)}`, e);
+  }
+  return [];
+}
+function saveLocalJsonArray(filePath, list) {
+  try {
+    fs2.writeFileSync(filePath, JSON.stringify(list, null, 2), "utf-8");
+  } catch (e) {
+    console.error(`Erreur \xE9criture ${path2.basename(filePath)}`, e);
+  }
+}
 var inMemoryRequests = loadLocalRequests();
+var inMemoryConciergeProposals = loadLocalJsonArray(LOCAL_CONCIERGE_PROPOSALS_FILE);
+var inMemoryConciergeMessages = loadLocalJsonArray(LOCAL_CONCIERGE_MESSAGES_FILE);
+var inMemoryConciergeHistory = loadLocalJsonArray(LOCAL_CONCIERGE_HISTORY_FILE);
 var inMemoryVisits = loadLocalVisits();
 var inMemoryAds = loadLocalAds();
 var inMemorySlides = loadLocalSlides();
@@ -6011,12 +6334,14 @@ var handleRegister = async (req, res) => {
       verificationPreviewUrl = mailRes.previewUrl;
       emailChannel = mailRes.channel;
     }
-    const safeUser = sanitizePublicUser(newRecord);
+    const safeUser = buildEnrichedAuthUser(sanitizePublicUser(newRecord));
     return res.status(201).json({
       success: true,
       message: cleanEmail ? "Compte cr\xE9\xE9 avec succ\xE8s ! Un lien de confirmation facultatif vient d\u2019\xEAtre envoy\xE9 \xE0 votre adresse e-mail." : "Compte cr\xE9\xE9 avec succ\xE8s ! Vous pouvez rechercher, contacter et publier d\xE8s maintenant.",
       user: safeUser,
-      data: { user: safeUser },
+      roles: safeUser.roles,
+      permissions: safeUser.permissions,
+      data: { user: safeUser, roles: safeUser.roles, permissions: safeUser.permissions },
       verificationRequired: false,
       verificationChannel: emailChannel,
       ...verificationPreviewUrl ? { verificationPreviewUrl } : {}
@@ -6075,12 +6400,14 @@ var handleLogin = async (req, res) => {
     }
     const { accessToken, refreshToken } = createNewSessionPair(req, found);
     appendAuthCookies(req, res, accessToken, refreshToken);
-    const safeUser = sanitizePublicUser(found);
+    const safeUser = buildEnrichedAuthUser(sanitizePublicUser(found));
     return res.json({
       success: true,
       message: "Connexion r\xE9ussie.",
       user: safeUser,
-      data: { user: safeUser }
+      roles: safeUser.roles,
+      permissions: safeUser.permissions,
+      data: { user: safeUser, roles: safeUser.roles, permissions: safeUser.permissions }
     });
   } catch (err) {
     console.error("[Auth Login Error]:", err);
@@ -6099,11 +6426,13 @@ var handleRefreshSession = async (req, res) => {
     });
   }
   appendAuthCookies(req, res, result.accessToken, result.refreshToken);
-  const safeUser = sanitizePublicUser(result.user);
+  const safeUser = buildEnrichedAuthUser(sanitizePublicUser(result.user));
   return res.json({
     success: true,
     user: safeUser,
-    data: { user: safeUser }
+    roles: safeUser.roles,
+    permissions: safeUser.permissions,
+    data: { user: safeUser, roles: safeUser.roles, permissions: safeUser.permissions }
   });
 };
 var handleLogout = (req, res) => {
@@ -6136,11 +6465,14 @@ function touchUserActivity(userId) {
   }
 }
 function buildEnrichedAuthUser(user) {
+  const { roles, permissions } = getRolesAndPermissions(user.role);
   if (user.role === "agent") {
     const matchedAgent = inMemoryAgents.find((a) => a.id === user.id || a.userId === user.id);
     if (matchedAgent) {
       return {
         ...user,
+        roles,
+        permissions,
         bio: matchedAgent.bio ?? user.bio,
         specialties: matchedAgent.specialties ?? user.specialties,
         operatingCommunes: matchedAgent.operatingCommunes ?? user.operatingCommunes,
@@ -6154,7 +6486,11 @@ function buildEnrichedAuthUser(user) {
       };
     }
   }
-  return user;
+  return {
+    ...user,
+    roles,
+    permissions
+  };
 }
 var handleGetMe = async (req, res) => {
   await ensureCookieUserLoadedFromMysql(req);
@@ -6171,7 +6507,9 @@ var handleGetMe = async (req, res) => {
   return res.json({
     success: true,
     user: enriched,
-    data: { user: enriched }
+    roles: enriched.roles,
+    permissions: enriched.permissions,
+    data: { user: enriched, roles: enriched.roles, permissions: enriched.permissions }
   });
 };
 var handleGetSession = async (req, res) => {
@@ -6591,18 +6929,25 @@ var handleRevokeSession = (req, res) => {
   }
   return res.json({ success: true, message: "Session ferm\xE9e avec succ\xE8s." });
 };
+app.get("/api/v1/auth/csrf", handleGetCsrfToken);
 app.get("/api/auth/csrf", handleGetCsrfToken);
 app.get("/auth/csrf", handleGetCsrfToken);
+app.post("/api/v1/auth/register", authSensitiveRateLimiter, handleRegister);
 app.post("/api/auth/register", authSensitiveRateLimiter, handleRegister);
 app.post("/auth/register", authSensitiveRateLimiter, handleRegister);
+app.post("/api/v1/auth/login", authLoginRateLimiter, handleLogin);
 app.post("/api/auth/login", authLoginRateLimiter, handleLogin);
 app.post("/auth/login", authLoginRateLimiter, handleLogin);
+app.post("/api/v1/auth/refresh", handleRefreshSession);
 app.post("/api/auth/refresh", handleRefreshSession);
 app.post("/auth/refresh", handleRefreshSession);
+app.post("/api/v1/auth/logout", handleLogout);
 app.post("/api/auth/logout", handleLogout);
 app.post("/auth/logout", handleLogout);
+app.get("/api/v1/auth/me", handleGetMe);
 app.get("/api/auth/me", handleGetMe);
 app.get("/auth/me", handleGetMe);
+app.get("/api/v1/auth/session", handleGetSession);
 app.get("/api/auth/session", handleGetSession);
 app.get("/auth/session", handleGetSession);
 app.post("/api/auth/verify-email", handleVerifyEmail);
@@ -6611,13 +6956,17 @@ app.post("/api/auth/resend-verification", authSensitiveRateLimiter, handleResend
 app.post("/api/auth/forgot-password", authSensitiveRateLimiter, handleForgotPassword);
 app.post("/auth/forgot-password", authSensitiveRateLimiter, handleForgotPassword);
 app.post("/api/auth/reset-password", authSensitiveRateLimiter, handleResetPassword);
+app.put("/api/v1/auth/profile", handleUpdateProfile);
 app.put("/api/auth/profile", handleUpdateProfile);
 app.put("/auth/profile", handleUpdateProfile);
+app.put("/api/v1/auth/change-password", handleChangePassword);
 app.put("/api/auth/change-password", handleChangePassword);
 app.put("/auth/change-password", handleChangePassword);
 app.post("/api/auth/request-email-change", handleRequestEmailChange);
 app.post("/api/auth/confirm-email-change", handleVerifyEmail);
+app.get("/api/v1/auth/sessions", handleListSessions);
 app.get("/api/auth/sessions", handleListSessions);
+app.delete("/api/v1/auth/sessions/:sessionId", handleRevokeSession);
 app.delete("/api/auth/sessions/:sessionId", handleRevokeSession);
 var enqueueNotification = (record) => {
   const id = record.id || `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -6632,138 +6981,107 @@ var enqueueNotification = (record) => {
   console.log(`[Notification Dispatcher] Notification enregistr\xE9e dans la file : [${notif.event_type}] pour ${notif.recipient_name} (${notif.channel})`);
   return notif;
 };
-var handleCreateConciergeRequest = async (req, res) => {
-  try {
-    const rawData = req.body;
-    const validation = validateConciergerieRequest(rawData);
-    if (!validation.isValid || !validation.sanitized) {
-      return res.status(400).json({
-        success: false,
-        error: "Validation \xE9chou\xE9e sur le serveur. Veuillez corriger les informations requises.",
-        errors: validation.errors
-      });
-    }
-    const sanitized = validation.sanitized;
-    const now = /* @__PURE__ */ new Date();
-    const year = now.getFullYear();
-    const randomSuffix = Math.floor(1e3 + Math.random() * 9e3);
-    const reference = `KIN-CONC-${year}-${randomSuffix}`;
-    const id = `conc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const newRequest = {
-      id,
-      user_id: sanitized.user_id || null,
-      project_type: sanitized.project_type,
-      property_type: sanitized.property_type,
-      commune: sanitized.commune,
-      quartier: sanitized.quartier || null,
-      budget_min: sanitized.budget_min ?? null,
-      budget_max: sanitized.budget_max,
-      currency: sanitized.currency,
-      bedrooms: sanitized.bedrooms ?? null,
-      bathrooms: sanitized.bathrooms ?? null,
-      parking: sanitized.parking,
-      furnished: sanitized.furnished,
-      services: sanitized.services,
-      description: sanitized.description || null,
-      full_name: sanitized.full_name,
-      phone: sanitized.phone,
-      whatsapp: sanitized.whatsapp || null,
-      email: sanitized.email,
-      status: "new",
-      assigned_agent_id: sanitized.assigned_agent_id || null,
-      created_at: now.toISOString(),
-      updated_at: now.toISOString(),
-      // Champs enrichis / compatibilité :
-      reference,
-      projet: sanitized.projet,
-      typeBien: sanitized.typeBien,
-      localisation: sanitized.localisation,
-      budget: sanitized.budget,
-      caracteristiques: sanitized.caracteristiques,
-      client: sanitized.client,
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString()
-    };
-    const matches = findMatchingProperties(newRequest, inMemoryProperties, { minScore: 20, limit: 10 });
-    newRequest.matched_property_ids = matches.map((m) => m.property.id);
-    newRequest.matched_count = matches.length;
-    newRequest.top_match_score = matches[0]?.score || 0;
-    if (matches.length > 0 && matches[0].score >= 60) {
-      newRequest.status = "properties_found";
-    }
-    inMemoryRequests.unshift(newRequest);
-    saveLocalRequests(inMemoryRequests);
-    try {
-      enqueueNotification({
-        event_type: "client_request_confirmation",
-        recipient_type: "client",
-        recipient_id: newRequest.user_id || null,
-        recipient_name: newRequest.full_name,
-        recipient_email: newRequest.email || null,
-        recipient_phone: newRequest.phone || null,
-        channel: newRequest.email ? "email" : "whatsapp",
-        title: `[Kinimmo] Confirmation de votre demande de Conciergerie #${newRequest.reference}`,
-        content_text: `Bonjour ${newRequest.full_name}, nous confirmons la bonne r\xE9ception de votre demande de conciergerie #${newRequest.reference} (${newRequest.project_type} - ${newRequest.property_type} \xE0 ${newRequest.commune}). Un conseiller d\xE9di\xE9 prendra contact avec vous dans les plus brefs d\xE9lais.`,
-        metadata: { requestId: newRequest.id, reference: newRequest.reference }
-      });
-    } catch (e) {
-      console.warn("Erreur notification confirmation client:", e);
-    }
-    return res.status(201).json({
-      success: true,
-      message: "Votre demande a \xE9t\xE9 prise en compte avec succ\xE8s par la Conciergerie Kinimmo.",
-      reference: newRequest.reference,
-      data: newRequest,
-      matched_properties: matches
-    });
-  } catch (error) {
-    console.error("Erreur backend POST concierge_requests:", error);
-    return res.status(500).json({
-      success: false,
-      error: "Une erreur interne est survenue lors de l\u2019enregistrement de votre demande.",
-      details: error?.message || String(error)
-    });
-  }
+var CONCIERGE_STATUS_LABELS_FR = {
+  nouvelle: "Nouvelle",
+  en_cours: "En cours",
+  proposition_envoyee: "Proposition envoy\xE9e",
+  terminee: "Termin\xE9e",
+  annulee: "Annul\xE9e"
 };
-app.post("/api/concierge-requests", publicSubmissionRateLimiter, handleCreateConciergeRequest);
-app.post("/api/concierge/requests", publicSubmissionRateLimiter, handleCreateConciergeRequest);
-app.post("/api/conciergerie", publicSubmissionRateLimiter, handleCreateConciergeRequest);
-app.get("/api/concierge-requests/:id/matches", async (req, res) => {
+function pushConciergeInAppNotification(opts) {
   try {
-    const user = getAuthUser(req);
-    if (!user) {
-      return res.status(401).json({ success: false, error: "Authentification requise." });
+    const cleanIds = [...new Set((opts.userIds || []).filter(Boolean).map(String))];
+    if (cleanIds.length === 0) return;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (const uid of cleanIds) {
+      inMemoryInAppNotifs.unshift({
+        id: `inapp_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
+        userId: uid,
+        type: "system",
+        title: opts.title,
+        message: opts.message,
+        link: opts.link || "/conciergerie",
+        isRead: false,
+        metadata: { kind: "concierge", ...opts.metadata || {} },
+        createdAt: nowIso
+      });
     }
-    const { id } = req.params;
-    const foundReq = inMemoryRequests.find((r) => r.id === id);
-    if (!foundReq) {
-      return res.status(404).json({ success: false, error: "Demande introuvable." });
-    }
-    if (user.role === "agent" && foundReq.assigned_agent_id !== user.id) {
-      return res.status(403).json({ success: false, error: "Acc\xE8s interdit." });
-    }
-    if (user.role !== "admin" && user.role !== "agent") {
-      return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 aux conseillers et administrateurs." });
-    }
-    const matches = findMatchingProperties(foundReq, inMemoryProperties, { minScore: 15, limit: 15 });
-    return res.json({ success: true, count: matches.length, data: matches });
-  } catch (error) {
-    return res.status(500).json({ success: false, error: error?.message });
+    saveLocalInAppNotifs(inMemoryInAppNotifs);
+  } catch (err) {
+    console.warn("[Concierge In-App Notif Warning]", err);
   }
-});
-var serializeConciergeForPreview = (raw) => {
+}
+function appendConciergeHistoryEntry(requestId, entry) {
+  const rec = {
+    id: `ch_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
+    request_id: requestId,
+    event_type: entry.eventType,
+    label: entry.label,
+    details: entry.details ?? null,
+    actor_role: entry.actorRole || "system",
+    actor_name: entry.actorName ?? null,
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  inMemoryConciergeHistory.push(rec);
+  saveLocalJsonArray(LOCAL_CONCIERGE_HISTORY_FILE, inMemoryConciergeHistory);
+  return rec;
+}
+function loadConciergeDossierDetails(requestId) {
+  const proposals = inMemoryConciergeProposals.filter((p) => p.request_id === requestId).sort((a, b) => Number(b.match_score || 0) - Number(a.match_score || 0)).map((p) => {
+    const prop = inMemoryProperties.find((item) => item.id === p.property_id);
+    return {
+      ...p,
+      property: prop ? {
+        id: prop.id,
+        title: prop.title,
+        price: prop.price,
+        currency: prop.currency || "USD",
+        pricePeriod: prop.pricePeriod,
+        commune: prop.commune,
+        quartier: prop.quartier,
+        type: prop.type,
+        status: prop.status,
+        bedrooms: prop.bedrooms,
+        bathrooms: prop.bathrooms,
+        area: prop.area,
+        address: prop.address,
+        images: Array.isArray(prop.images) ? prop.images : []
+      } : p.property || null
+    };
+  });
+  const messages = inMemoryConciergeMessages.filter((m) => m.request_id === requestId).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  const history = inMemoryConciergeHistory.filter((h) => h.request_id === requestId).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  return { proposals, messages, history };
+}
+function getProposalsSummaryForRequest(requestId) {
+  const rows = inMemoryConciergeProposals.filter((p) => p.request_id === requestId);
+  return {
+    total: rows.length,
+    pending: rows.filter((p) => p.client_status === "pending").length,
+    accepted: rows.filter((p) => p.client_status === "accepted").length,
+    rejected: rows.filter((p) => p.client_status === "rejected").length
+  };
+}
+var serializeConciergeForPreview = (raw, opts = {}) => {
   const createdAt = raw.created_at || raw.createdAt || (/* @__PURE__ */ new Date()).toISOString();
   const updatedAt = raw.updated_at || raw.updatedAt || createdAt;
   const currency = String(raw.currency || raw.budget?.devise || "USD").toUpperCase() === "CDF" ? "CDF" : "USD";
   const budgetMin = raw.budget_min !== void 0 ? raw.budget_min : raw.budget?.min ?? null;
   const budgetMax = Number(raw.budget_max ?? raw.budget?.max ?? 0) || 0;
-  return {
+  const serviceType = normalizeServiceLabel(
+    raw.service_type || (Array.isArray(raw.services) ? raw.services[0] : raw.services)
+  );
+  const canonicalStatus = normalizeConciergeStatusP2(raw.status);
+  const rawServices = Array.isArray(raw.services) && raw.services.length > 0 ? raw.services : [serviceType];
+  const serialized = {
     ...raw,
-    reference: raw.reference || `KIN-CONC-${new Date(createdAt).getFullYear()}-${String(raw.id || "").slice(-4).toUpperCase()}`,
+    reference: raw.reference || `KIN-CCG-${new Date(createdAt).getFullYear()}-${String(raw.id || "").slice(-4).toUpperCase()}`,
+    service_type: serviceType,
+    status: canonicalStatus,
     currency,
-    services: Array.isArray(raw.services) ? raw.services : ["Recherche de biens"],
+    services: rawServices,
     projet: raw.project_type || raw.projet || "Acheter",
-    typeBien: raw.property_type || raw.typeBien || "Appartement",
+    typeBien: raw.property_type || raw.typeBien || "Autre",
     localisation: {
       commune: raw.commune || raw.localisation?.commune || "Gombe",
       quartier: raw.quartier || raw.localisation?.quartier || void 0
@@ -6786,12 +7104,306 @@ var serializeConciergeForPreview = (raw) => {
       email: raw.email || raw.client?.email || "",
       message: raw.description || raw.notes || raw.client?.message || void 0
     },
+    proposals_summary: getProposalsSummaryForRequest(String(raw.id || "")),
     created_at: createdAt,
     updated_at: updatedAt,
     createdAt,
     updatedAt
   };
+  if (!opts.includeAdminNotes) {
+    delete serialized.notesAdmin;
+    delete serialized.notes_admin;
+    delete serialized.internal_notes;
+    delete serialized.admin_notes;
+  }
+  return serialized;
 };
+function verifyConciergeTrackingAccess(referenceRaw, phoneRaw) {
+  const cleanRef = String(referenceRaw || "").trim().toUpperCase();
+  const cleanPhoneKey = normalizePhoneKey(String(phoneRaw || ""));
+  if (!cleanRef || !cleanPhoneKey) {
+    return { errorStatus: 400, error: "Veuillez renseigner votre num\xE9ro de suivi et votre t\xE9l\xE9phone." };
+  }
+  const found = inMemoryRequests.find(
+    (r) => String(r.reference || "").trim().toUpperCase() === cleanRef
+  );
+  if (!found) {
+    return { errorStatus: 404, error: "Aucune demande trouv\xE9e avec ce num\xE9ro de suivi." };
+  }
+  const phoneKey = normalizePhoneKey(found.phone);
+  const waKey = normalizePhoneKey(found.whatsapp);
+  if (cleanPhoneKey !== phoneKey && (!waKey || cleanPhoneKey !== waKey)) {
+    return { errorStatus: 403, error: "Le num\xE9ro de t\xE9l\xE9phone ne correspond pas \xE0 ce dossier." };
+  }
+  return { record: found };
+}
+var handleCreateConciergeRequest = async (req, res) => {
+  try {
+    const rawData = req.body;
+    const authUser = getAuthUser(req);
+    const validation = validateConciergerieRequest(rawData);
+    if (!validation.isValid || !validation.sanitized) {
+      return res.status(400).json({
+        success: false,
+        error: "Validation \xE9chou\xE9e sur le serveur. Veuillez v\xE9rifier les champs obligatoires.",
+        errors: validation.errors
+      });
+    }
+    const sanitized = validation.sanitized;
+    const now = /* @__PURE__ */ new Date();
+    const year = now.getFullYear();
+    const randomSuffix = Math.floor(1e3 + Math.random() * 9e3);
+    const reference = `KIN-CCG-${year}-${randomSuffix}`;
+    const id = `conc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const newRequest = {
+      id,
+      user_id: authUser?.id || sanitized.user_id || null,
+      service_type: sanitized.service_type,
+      project_type: sanitized.project_type,
+      property_type: sanitized.property_type,
+      commune: sanitized.commune,
+      quartier: sanitized.quartier || null,
+      budget_min: sanitized.budget_min ?? null,
+      budget_max: sanitized.budget_max,
+      currency: sanitized.currency,
+      bedrooms: sanitized.bedrooms ?? null,
+      bathrooms: sanitized.bathrooms ?? null,
+      parking: sanitized.parking,
+      furnished: sanitized.furnished,
+      services: sanitized.services,
+      description: sanitized.description || null,
+      full_name: sanitized.full_name,
+      phone: sanitized.phone,
+      whatsapp: sanitized.whatsapp || sanitized.phone,
+      email: sanitized.email || "",
+      status: "nouvelle",
+      assigned_agent_id: sanitized.assigned_agent_id || null,
+      created_at: now.toISOString(),
+      updated_at: now.toISOString(),
+      reference,
+      projet: sanitized.projet,
+      typeBien: sanitized.typeBien,
+      localisation: sanitized.localisation,
+      budget: sanitized.budget,
+      caracteristiques: sanitized.caracteristiques,
+      client: sanitized.client,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString()
+    };
+    const matches = findMatchingProperties(newRequest, inMemoryProperties, {
+      minScore: 15,
+      limit: 12,
+      exchangeRate: getActiveExchangeRateServer()
+    });
+    newRequest.matched_property_ids = matches.map((m) => m.property.id);
+    newRequest.matched_count = matches.length;
+    newRequest.top_match_score = matches[0]?.score || 0;
+    inMemoryRequests.unshift(newRequest);
+    saveLocalRequests(inMemoryRequests);
+    appendConciergeHistoryEntry(newRequest.id, {
+      eventType: "created",
+      label: `Demande cr\xE9\xE9e (${sanitized.service_type})`,
+      details: `${newRequest.commune} \xB7 Budget ${Number(newRequest.budget_max || 0).toLocaleString("fr-FR")} ${newRequest.currency}`,
+      actorRole: "client",
+      actorName: newRequest.full_name
+    });
+    try {
+      enqueueNotification({
+        event_type: "client_request_confirmation",
+        recipient_type: "client",
+        recipient_id: newRequest.user_id || null,
+        recipient_name: newRequest.full_name,
+        recipient_email: newRequest.email || null,
+        recipient_phone: newRequest.phone || null,
+        channel: newRequest.email ? "email" : "whatsapp",
+        title: `[Kinimmo] Confirmation de votre demande #${newRequest.reference}`,
+        content_text: `Bonjour ${newRequest.full_name}, votre demande #${newRequest.reference} (${sanitized.service_type} \xE0 ${newRequest.commune}) est bien enregistr\xE9e.`,
+        metadata: { requestId: newRequest.id, reference: newRequest.reference }
+      });
+    } catch {
+    }
+    const adminIds = inMemoryUsers.filter((u) => u.role === "admin").map((u) => u.id);
+    pushConciergeInAppNotification({
+      userIds: [...adminIds, newRequest.user_id],
+      title: `Nouvelle demande Conciergerie \u2022 ${newRequest.reference}`,
+      message: `${newRequest.full_name} (${sanitized.service_type}) \xE0 ${newRequest.commune} \u2014 Budget ${Number(newRequest.budget_max || 0).toLocaleString("fr-FR")} ${newRequest.currency}.`,
+      link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(newRequest.reference || "")}`,
+      metadata: { requestId: newRequest.id, reference: newRequest.reference }
+    });
+    return res.status(201).json({
+      success: true,
+      message: "Votre demande a \xE9t\xE9 enregistr\xE9e avec succ\xE8s.",
+      reference: newRequest.reference,
+      data: serializeConciergeForPreview(newRequest, { includeAdminNotes: false })
+    });
+  } catch (error) {
+    console.error("Erreur backend POST concierge_requests:", error);
+    return res.status(500).json({
+      success: false,
+      error: "Une erreur interne est survenue lors de l\u2019enregistrement de votre demande. Veuillez r\xE9essayer."
+    });
+  }
+};
+app.post("/api/concierge-requests", publicSubmissionRateLimiter, handleCreateConciergeRequest);
+app.post("/api/concierge/requests", publicSubmissionRateLimiter, handleCreateConciergeRequest);
+app.post("/api/conciergerie", publicSubmissionRateLimiter, handleCreateConciergeRequest);
+var handleTrackLookupServer = (req, res) => {
+  const reference = req.query.reference || req.body?.reference || req.query.ref || "";
+  const phone = req.query.phone || req.body?.phone || "";
+  const verification = verifyConciergeTrackingAccess(reference, phone);
+  if (verification.error || !verification.record) {
+    return res.status(verification.errorStatus || 400).json({
+      success: false,
+      error: verification.error
+    });
+  }
+  const dossier = verification.record;
+  const details = loadConciergeDossierDetails(dossier.id);
+  return res.json({
+    success: true,
+    data: {
+      ...serializeConciergeForPreview(dossier, { includeAdminNotes: false }),
+      ...details
+    }
+  });
+};
+app.get("/api/concierge-requests/track", handleTrackLookupServer);
+app.post("/api/concierge-requests/track", handleTrackLookupServer);
+app.get("/api/concierge/requests/track", handleTrackLookupServer);
+app.post("/api/concierge/requests/track", handleTrackLookupServer);
+app.get("/api/conciergerie/track", handleTrackLookupServer);
+app.post("/api/conciergerie/track", handleTrackLookupServer);
+var handleClientTrackMessageServer = (req, res) => {
+  const { reference, phone, message } = req.body || {};
+  const verification = verifyConciergeTrackingAccess(reference, phone);
+  if (verification.error || !verification.record) {
+    return res.status(verification.errorStatus || 400).json({
+      success: false,
+      error: verification.error
+    });
+  }
+  const cleanMessage = sanitizeString(String(message || ""));
+  if (!cleanMessage || cleanMessage.length < 2) {
+    return res.status(400).json({ success: false, error: "Veuillez \xE9crire un message avant d\u2019envoyer." });
+  }
+  const dossier = verification.record;
+  const msgRec = {
+    id: `cm_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
+    request_id: dossier.id,
+    sender_role: "client",
+    sender_id: dossier.user_id || null,
+    sender_name: dossier.full_name || "Client",
+    message: cleanMessage.slice(0, 2e3),
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  inMemoryConciergeMessages.push(msgRec);
+  saveLocalJsonArray(LOCAL_CONCIERGE_MESSAGES_FILE, inMemoryConciergeMessages);
+  appendConciergeHistoryEntry(dossier.id, {
+    eventType: "message",
+    label: "Nouveau message du client",
+    details: cleanMessage.slice(0, 140),
+    actorRole: "client",
+    actorName: dossier.full_name || "Client"
+  });
+  const adminIds = inMemoryUsers.filter((u) => u.role === "admin").map((u) => u.id);
+  pushConciergeInAppNotification({
+    userIds: [dossier.assigned_agent_id, ...adminIds],
+    title: `Message client (${dossier.reference})`,
+    message: `${dossier.full_name} : "${cleanMessage.slice(0, 90)}"`,
+    link: "/admin/conciergerie",
+    metadata: { requestId: dossier.id, reference: dossier.reference }
+  });
+  return res.status(201).json({
+    success: true,
+    message: "Message envoy\xE9 \xE0 votre conseiller.",
+    data: loadConciergeDossierDetails(dossier.id)
+  });
+};
+app.post("/api/concierge-requests/track/messages", handleClientTrackMessageServer);
+app.post("/api/concierge/requests/track/messages", handleClientTrackMessageServer);
+var handleClientProposalRespondServer = (req, res) => {
+  const { propertyId } = req.params;
+  const { reference, phone, decision, comment } = req.body || {};
+  const verification = verifyConciergeTrackingAccess(reference, phone);
+  if (verification.error || !verification.record) {
+    return res.status(verification.errorStatus || 400).json({
+      success: false,
+      error: verification.error
+    });
+  }
+  const cleanDecision = String(decision || "").trim().toLowerCase();
+  if (cleanDecision !== "accepted" && cleanDecision !== "rejected") {
+    return res.status(400).json({ success: false, error: "D\xE9cision invalide (accept\xE9e ou refus\xE9e attendue)." });
+  }
+  const dossier = verification.record;
+  const proposal = inMemoryConciergeProposals.find(
+    (p) => p.request_id === dossier.id && p.property_id === propertyId
+  );
+  if (!proposal) {
+    return res.status(404).json({ success: false, error: "Proposition introuvable pour ce dossier." });
+  }
+  const cleanComment = comment ? sanitizeString(String(comment)).slice(0, 500) : null;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  proposal.client_status = cleanDecision;
+  proposal.client_comment = cleanComment;
+  proposal.responded_at = nowIso;
+  proposal.updated_at = nowIso;
+  saveLocalJsonArray(LOCAL_CONCIERGE_PROPOSALS_FILE, inMemoryConciergeProposals);
+  const prop = inMemoryProperties.find((p) => p.id === propertyId);
+  const propTitle = prop?.title || propertyId;
+  appendConciergeHistoryEntry(dossier.id, {
+    eventType: cleanDecision === "accepted" ? "proposal_accepted" : "proposal_rejected",
+    label: cleanDecision === "accepted" ? `Bien accept\xE9 par le client : ${propTitle}` : `Bien refus\xE9 par le client : ${propTitle}`,
+    details: cleanComment,
+    actorRole: "client",
+    actorName: dossier.full_name || "Client"
+  });
+  const adminIds = inMemoryUsers.filter((u) => u.role === "admin").map((u) => u.id);
+  pushConciergeInAppNotification({
+    userIds: [dossier.assigned_agent_id, ...adminIds],
+    title: `${cleanDecision === "accepted" ? "Bien accept\xE9" : "Bien refus\xE9"} \u2022 ${dossier.reference}`,
+    message: `${dossier.full_name} a ${cleanDecision === "accepted" ? "accept\xE9" : "refus\xE9"} "${propTitle}".`,
+    link: "/admin/conciergerie",
+    metadata: { requestId: dossier.id, reference: dossier.reference, propertyId, decision: cleanDecision }
+  });
+  return res.json({
+    success: true,
+    message: cleanDecision === "accepted" ? "Bien accept\xE9 avec succ\xE8s." : "Bien refus\xE9.",
+    data: loadConciergeDossierDetails(dossier.id)
+  });
+};
+app.post("/api/concierge-requests/track/proposals/:propertyId/respond", handleClientProposalRespondServer);
+app.post("/api/concierge/requests/track/proposals/:propertyId/respond", handleClientProposalRespondServer);
+var handleGetMyConciergeRequestsServer = (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: "Authentification requise." });
+  }
+  const userPhoneKey = normalizePhoneKey(user.phone);
+  const list = inMemoryRequests.filter((r) => r.user_id === user.id || userPhoneKey && normalizePhoneKey(r.phone) === userPhoneKey).map((r) => serializeConciergeForPreview(r, { includeAdminNotes: false }));
+  return res.json({ success: true, data: list });
+};
+app.get("/api/concierge-requests/my", handleGetMyConciergeRequestsServer);
+app.get("/api/concierge/requests/my", handleGetMyConciergeRequestsServer);
+var handleGetConciergeTeamMembersServer = (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: "Authentification requise." });
+  }
+  if (!["admin", "agent"].includes(user.role)) {
+    return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 \xE0 l\u2019\xE9quipe Kinimmo." });
+  }
+  const members = inMemoryUsers.filter((u) => u.role === "admin" || u.role === "agent").map((u) => ({
+    id: String(u.id),
+    name: u.name || u.email || "Membre Kinimmo",
+    role: u.role,
+    email: u.email || "",
+    phone: u.phone || ""
+  })).sort((a, b) => a.role === b.role ? a.name.localeCompare(b.name) : a.role === "admin" ? -1 : 1);
+  return res.json({ success: true, data: members });
+};
+app.get("/api/concierge-requests/team-members", handleGetConciergeTeamMembersServer);
+app.get("/api/concierge/requests/team-members", handleGetConciergeTeamMembersServer);
 var handleGetConciergeRequests = async (req, res) => {
   try {
     const user = getAuthUser(req);
@@ -6807,9 +7419,34 @@ var handleGetConciergeRequests = async (req, res) => {
         error: "Acc\xE8s interdit : privil\xE8ges insuffisants."
       });
     }
-    let list = inMemoryRequests.map(serializeConciergeForPreview);
+    const { status, service_type, commune, assigned_agent_id, q } = req.query;
+    let list = inMemoryRequests.map((r) => serializeConciergeForPreview(r, { includeAdminNotes: true }));
     if (user.role === "agent") {
       list = list.filter((r) => r.assigned_agent_id === user.id);
+    } else if (assigned_agent_id && assigned_agent_id !== "all") {
+      if (assigned_agent_id === "unassigned") {
+        list = list.filter((r) => !r.assigned_agent_id);
+      } else {
+        list = list.filter((r) => r.assigned_agent_id === String(assigned_agent_id));
+      }
+    }
+    if (status && status !== "all") {
+      const target = normalizeConciergeStatusP2(String(status));
+      list = list.filter((r) => normalizeConciergeStatusP2(r.status) === target);
+    }
+    if (service_type && service_type !== "all") {
+      const targetSvc = normalizeServiceLabel(String(service_type));
+      list = list.filter((r) => normalizeServiceLabel(r.service_type) === targetSvc);
+    }
+    if (commune && commune !== "all") {
+      const cTarget = String(commune).trim().toLowerCase();
+      list = list.filter((r) => String(r.commune || "").trim().toLowerCase() === cTarget);
+    }
+    if (q && String(q).trim()) {
+      const needle = String(q).trim().toLowerCase();
+      list = list.filter(
+        (r) => String(r.reference || "").toLowerCase().includes(needle) || String(r.full_name || "").toLowerCase().includes(needle) || String(r.phone || "").toLowerCase().includes(needle) || String(r.commune || "").toLowerCase().includes(needle)
+      );
     }
     return res.json({
       success: true,
@@ -6817,12 +7454,263 @@ var handleGetConciergeRequests = async (req, res) => {
       data: list
     });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error?.message });
+    return res.status(500).json({ success: false, error: "Erreur lors de la r\xE9cup\xE9ration des demandes." });
   }
 };
 app.get("/api/concierge-requests", handleGetConciergeRequests);
 app.get("/api/concierge/requests", handleGetConciergeRequests);
 app.get("/api/conciergerie", handleGetConciergeRequests);
+var handleGetConciergeMatchesServer = async (req, res) => {
+  try {
+    const user = getAuthUser(req);
+    if (!user) {
+      return res.status(401).json({ success: false, error: "Authentification requise." });
+    }
+    if (!["admin", "agent"].includes(user.role)) {
+      return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 aux conseillers et administrateurs." });
+    }
+    const { id } = req.params;
+    const foundReq = inMemoryRequests.find((r) => r.id === id);
+    if (!foundReq) {
+      return res.status(404).json({ success: false, error: "Demande introuvable." });
+    }
+    if (user.role === "agent" && foundReq.assigned_agent_id !== user.id) {
+      return res.status(403).json({ success: false, error: "Acc\xE8s interdit." });
+    }
+    const existingForReq = new Map(
+      inMemoryConciergeProposals.filter((p) => p.request_id === id).map((p) => [p.property_id, p.client_status])
+    );
+    const matches = findMatchingProperties(foundReq, inMemoryProperties, {
+      minScore: 15,
+      limit: 20,
+      exchangeRate: getActiveExchangeRateServer()
+    }).map((m) => ({
+      ...m,
+      alreadyProposed: existingForReq.has(m.property.id),
+      proposalStatus: existingForReq.get(m.property.id) || null
+    }));
+    return res.json({ success: true, count: matches.length, data: matches });
+  } catch {
+    return res.status(500).json({ success: false, error: "Impossible de calculer les correspondances." });
+  }
+};
+app.get("/api/concierge-requests/:id/matches", handleGetConciergeMatchesServer);
+app.get("/api/concierge/requests/:id/matches", handleGetConciergeMatchesServer);
+var handleSendConciergeProposalsServer = (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: "Authentification requise." });
+  }
+  if (!["admin", "agent"].includes(user.role)) {
+    return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 \xE0 l\u2019\xE9quipe Kinimmo." });
+  }
+  const { id } = req.params;
+  const dossier = inMemoryRequests.find((r) => r.id === id);
+  if (!dossier) {
+    return res.status(404).json({ success: false, error: "Demande introuvable." });
+  }
+  if (user.role === "agent" && dossier.assigned_agent_id !== user.id) {
+    return res.status(403).json({ success: false, error: "Acc\xE8s interdit \xE0 ce dossier." });
+  }
+  const { propertyIds, proposals: rawProposals, teamNote } = req.body || {};
+  const items = Array.isArray(rawProposals) && rawProposals.length > 0 ? rawProposals.map((p) => ({
+    propertyId: String(p.propertyId || p.property_id || "").trim(),
+    score: Number(p.score ?? p.match_score ?? 0) || 0,
+    reasons: Array.isArray(p.reasons) ? p.reasons : Array.isArray(p.match_reasons) ? p.match_reasons : []
+  })) : Array.isArray(propertyIds) ? propertyIds.map((pid) => ({ propertyId: String(pid).trim(), score: 0, reasons: [] })) : [];
+  const validItems = items.filter((i) => i.propertyId);
+  if (validItems.length === 0) {
+    return res.status(400).json({ success: false, error: "S\xE9lectionnez au moins un bien \xE0 proposer au client." });
+  }
+  const cleanNote = teamNote ? sanitizeString(String(teamNote)).slice(0, 1e3) : null;
+  const actorName = user.name || user.email || "\xC9quipe Kinimmo";
+  const addedIds = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const item of validItems) {
+    const prop = inMemoryProperties.find((p) => p.id === item.propertyId);
+    if (!prop) continue;
+    let score = item.score;
+    let reasons = item.reasons;
+    if (!score || reasons.length === 0) {
+      const computed = findMatchingProperties(dossier, [prop], {
+        minScore: 0,
+        limit: 1,
+        exchangeRate: getActiveExchangeRateServer()
+      })[0];
+      if (computed) {
+        score = computed.score;
+        reasons = computed.breakdown.reasons;
+      }
+    }
+    const existingIdx = inMemoryConciergeProposals.findIndex(
+      (p) => p.request_id === id && p.property_id === item.propertyId
+    );
+    if (existingIdx >= 0) {
+      inMemoryConciergeProposals[existingIdx] = {
+        ...inMemoryConciergeProposals[existingIdx],
+        match_score: Math.round(score),
+        match_reasons: reasons,
+        proposed_by: user.id,
+        proposed_by_name: actorName,
+        team_note: cleanNote ?? inMemoryConciergeProposals[existingIdx].team_note ?? null,
+        updated_at: nowIso
+      };
+    } else {
+      inMemoryConciergeProposals.push({
+        id: `cp_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
+        request_id: id,
+        property_id: item.propertyId,
+        match_score: Math.round(score),
+        match_reasons: reasons,
+        proposed_by: user.id,
+        proposed_by_name: actorName,
+        team_note: cleanNote,
+        client_status: "pending",
+        client_comment: null,
+        responded_at: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      });
+    }
+    addedIds.push(item.propertyId);
+  }
+  if (addedIds.length === 0) {
+    return res.status(400).json({ success: false, error: "Aucun bien valide trouv\xE9 parmi la s\xE9lection." });
+  }
+  saveLocalJsonArray(LOCAL_CONCIERGE_PROPOSALS_FILE, inMemoryConciergeProposals);
+  const curStatus = normalizeConciergeStatusP2(dossier.status);
+  const nextStatus = curStatus === "terminee" || curStatus === "annulee" ? curStatus : "proposition_envoyee";
+  dossier.status = nextStatus;
+  dossier.matched_property_ids = [
+    .../* @__PURE__ */ new Set([...Array.isArray(dossier.matched_property_ids) ? dossier.matched_property_ids : [], ...addedIds])
+  ];
+  dossier.updated_at = nowIso;
+  dossier.updatedAt = nowIso;
+  saveLocalRequests(inMemoryRequests);
+  appendConciergeHistoryEntry(id, {
+    eventType: "proposal_sent",
+    label: `${addedIds.length} bien${addedIds.length > 1 ? "s propos\xE9s" : " propos\xE9"} au client`,
+    details: cleanNote,
+    actorRole: user.role === "admin" ? "admin" : "agent",
+    actorName
+  });
+  if (cleanNote) {
+    inMemoryConciergeMessages.push({
+      id: `cm_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
+      request_id: id,
+      sender_role: user.role === "admin" ? "admin" : "agent",
+      sender_id: user.id,
+      sender_name: actorName,
+      message: cleanNote,
+      created_at: nowIso
+    });
+    saveLocalJsonArray(LOCAL_CONCIERGE_MESSAGES_FILE, inMemoryConciergeMessages);
+  }
+  if (dossier.user_id) {
+    pushConciergeInAppNotification({
+      userIds: [dossier.user_id],
+      title: `Nouvelle proposition \u2022 ${dossier.reference}`,
+      message: `${addedIds.length} bien${addedIds.length > 1 ? "s s\xE9lectionn\xE9s" : " s\xE9lectionn\xE9"} pour votre demande.`,
+      link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(dossier.reference || "")}`,
+      metadata: { requestId: id, reference: dossier.reference, count: addedIds.length }
+    });
+  }
+  return res.status(201).json({
+    success: true,
+    message: `${addedIds.length} bien${addedIds.length > 1 ? "s envoy\xE9s" : " envoy\xE9"} au client.`,
+    data: {
+      status: nextStatus,
+      ...loadConciergeDossierDetails(id)
+    }
+  });
+};
+app.post("/api/concierge-requests/:id/proposals", handleSendConciergeProposalsServer);
+app.post("/api/concierge/requests/:id/proposals", handleSendConciergeProposalsServer);
+var handleSendStaffConciergeMessageServer = (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: "Authentification requise." });
+  }
+  if (!["admin", "agent"].includes(user.role)) {
+    return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 \xE0 l\u2019\xE9quipe Kinimmo." });
+  }
+  const { id } = req.params;
+  const dossier = inMemoryRequests.find((r) => r.id === id);
+  if (!dossier) {
+    return res.status(404).json({ success: false, error: "Demande introuvable." });
+  }
+  if (user.role === "agent" && dossier.assigned_agent_id !== user.id) {
+    return res.status(403).json({ success: false, error: "Acc\xE8s interdit \xE0 ce dossier." });
+  }
+  const cleanMessage = sanitizeString(String(req.body?.message || ""));
+  if (!cleanMessage || cleanMessage.length < 2) {
+    return res.status(400).json({ success: false, error: "Le message est vide." });
+  }
+  const actorName = user.name || user.email || "Conseiller Kinimmo";
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  inMemoryConciergeMessages.push({
+    id: `cm_${Date.now()}_${crypto2.randomBytes(3).toString("hex")}`,
+    request_id: id,
+    sender_role: user.role === "admin" ? "admin" : "agent",
+    sender_id: user.id,
+    sender_name: actorName,
+    message: cleanMessage.slice(0, 2e3),
+    created_at: nowIso
+  });
+  saveLocalJsonArray(LOCAL_CONCIERGE_MESSAGES_FILE, inMemoryConciergeMessages);
+  appendConciergeHistoryEntry(id, {
+    eventType: "message",
+    label: `Message de ${actorName}`,
+    details: cleanMessage.slice(0, 140),
+    actorRole: user.role === "admin" ? "admin" : "agent",
+    actorName
+  });
+  if (dossier.user_id) {
+    pushConciergeInAppNotification({
+      userIds: [dossier.user_id],
+      title: `R\xE9ponse Conciergerie (${dossier.reference})`,
+      message: `${actorName} : "${cleanMessage.slice(0, 90)}"`,
+      link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(dossier.reference || "")}`,
+      metadata: { requestId: id, reference: dossier.reference }
+    });
+  }
+  return res.status(201).json({
+    success: true,
+    message: "Message envoy\xE9 au client.",
+    data: loadConciergeDossierDetails(id)
+  });
+};
+app.post("/api/concierge-requests/:id/messages", handleSendStaffConciergeMessageServer);
+app.post("/api/concierge/requests/:id/messages", handleSendStaffConciergeMessageServer);
+var handleGetConciergeRequestDetailServer = (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: "Authentification requise." });
+  }
+  if (!["admin", "agent"].includes(user.role)) {
+    return res.status(403).json({ success: false, error: "Acc\xE8s interdit." });
+  }
+  const { id } = req.params;
+  const dossier = inMemoryRequests.find((r) => r.id === id);
+  if (!dossier) {
+    return res.status(404).json({ success: false, error: "Demande de conciergerie introuvable." });
+  }
+  if (user.role === "agent" && dossier.assigned_agent_id !== user.id) {
+    return res.status(403).json({ success: false, error: "Acc\xE8s interdit \xE0 ce dossier." });
+  }
+  const visits = inMemoryVisits.filter((v) => v.request_id === id);
+  const details = loadConciergeDossierDetails(id);
+  return res.json({
+    success: true,
+    data: {
+      ...serializeConciergeForPreview(dossier, { includeAdminNotes: true }),
+      visits,
+      ...details
+    }
+  });
+};
+app.get("/api/concierge-requests/:id", handleGetConciergeRequestDetailServer);
+app.get("/api/concierge/requests/:id", handleGetConciergeRequestDetailServer);
 var handleUpdateConciergeRequest = async (req, res) => {
   try {
     const user = getAuthUser(req);
@@ -6859,70 +7747,132 @@ var handleUpdateConciergeRequest = async (req, res) => {
       }
     }
     const previousAgentId = reqItem.assigned_agent_id;
-    const validStatuses = [
-      "new",
-      "searching",
-      "properties_found",
-      "visit_scheduled",
-      "negotiation",
-      "completed",
-      "cancelled"
-    ];
-    if (body.status) {
-      let mappedStatus = body.status;
-      if (body.status === "nouveau") mappedStatus = "new";
-      else if (body.status === "en_cours") mappedStatus = "searching";
-      else if (body.status === "traite") mappedStatus = "completed";
-      else if (body.status === "archive") mappedStatus = "cancelled";
-      if (validStatuses.includes(mappedStatus)) {
-        reqItem.status = mappedStatus;
-      }
+    const prevCanonicalStatus = normalizeConciergeStatusP2(reqItem.status);
+    const actorName = user.name || user.email || "\xC9quipe Kinimmo";
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    let nextCanonicalStatus = null;
+    if (body.status !== void 0) {
+      nextCanonicalStatus = normalizeConciergeStatusP2(body.status);
+      reqItem.status = nextCanonicalStatus;
     }
-    if (body.full_name !== void 0) reqItem.full_name = String(body.full_name).trim();
-    if (body.phone !== void 0) reqItem.phone = String(body.phone).trim();
-    if (body.email !== void 0) reqItem.email = String(body.email).trim().toLowerCase();
-    if (body.project_type !== void 0) reqItem.project_type = body.project_type;
-    if (body.property_type !== void 0) reqItem.property_type = body.property_type;
-    if (body.commune !== void 0) reqItem.commune = body.commune;
-    if (body.quartier !== void 0) reqItem.quartier = body.quartier;
-    if (body.budget_min !== void 0) reqItem.budget_min = Number(body.budget_min) || 0;
+    if (body.full_name !== void 0) reqItem.full_name = sanitizeString(String(body.full_name));
+    if (body.phone !== void 0) reqItem.phone = sanitizeString(String(body.phone));
+    if (body.email !== void 0) reqItem.email = sanitizeString(String(body.email)).toLowerCase();
+    if (body.service_type !== void 0) reqItem.service_type = normalizeServiceLabel(body.service_type);
+    if (body.project_type !== void 0) reqItem.project_type = sanitizeString(String(body.project_type));
+    if (body.property_type !== void 0) reqItem.property_type = sanitizeString(String(body.property_type));
+    if (body.commune !== void 0) reqItem.commune = sanitizeString(String(body.commune));
+    if (body.quartier !== void 0) reqItem.quartier = body.quartier ? sanitizeString(String(body.quartier)) : null;
+    if (body.budget_min !== void 0) {
+      reqItem.budget_min = body.budget_min !== null && body.budget_min !== "" ? Number(body.budget_min) : null;
+    }
     if (body.budget_max !== void 0) reqItem.budget_max = Number(body.budget_max) || 0;
     if (body.currency !== void 0) reqItem.currency = String(body.currency).toUpperCase() === "CDF" ? "CDF" : "USD";
-    if (body.bedrooms !== void 0) reqItem.bedrooms = Number(body.bedrooms) || 0;
-    if (body.bathrooms !== void 0) reqItem.bathrooms = Number(body.bathrooms) || 0;
-    if (body.notes !== void 0) {
-      reqItem.notes = body.notes;
-      reqItem.description = body.notes;
+    if (body.bedrooms !== void 0) {
+      reqItem.bedrooms = body.bedrooms !== null && body.bedrooms !== "" ? Number(body.bedrooms) : null;
     }
-    if (body.assigned_agent_id !== void 0 && user.role === "admin") reqItem.assigned_agent_id = body.assigned_agent_id;
-    if (body.assigned_agent_name !== void 0 && user.role === "admin") reqItem.assigned_agent_name = body.assigned_agent_name;
+    if (body.bathrooms !== void 0) {
+      reqItem.bathrooms = body.bathrooms !== null && body.bathrooms !== "" ? Number(body.bathrooms) : null;
+    }
+    if (body.notes !== void 0 || body.description !== void 0) {
+      const desc = body.description !== void 0 ? body.description : body.notes;
+      reqItem.notes = desc;
+      reqItem.description = desc ? sanitizeString(String(desc)) : null;
+    }
     if (body.notesAdmin !== void 0) reqItem.notesAdmin = String(body.notesAdmin);
-    const synced = serializeConciergeForPreview(reqItem);
+    let resolvedMember = null;
+    if (body.assigned_agent_id !== void 0 && user.role === "admin") {
+      if (body.assigned_agent_id) {
+        const targetId = String(body.assigned_agent_id).trim();
+        const foundUser = inMemoryUsers.find((u) => u.id === targetId && (u.role === "admin" || u.role === "agent"));
+        const foundAgent = !foundUser ? inMemoryAgents.find((a) => a.id === targetId || a.userId === targetId) : null;
+        if (foundUser) {
+          resolvedMember = { id: foundUser.id, name: foundUser.name, email: foundUser.email };
+        } else if (foundAgent) {
+          resolvedMember = {
+            id: foundAgent.userId || foundAgent.id,
+            name: foundAgent.name,
+            email: foundAgent.email
+          };
+        }
+        reqItem.assigned_agent_id = resolvedMember?.id || targetId;
+        reqItem.assigned_agent_name = body.assigned_agent_name || resolvedMember?.name || "Conseiller Kinimmo";
+        reqItem.assigned_by = user.id;
+        reqItem.assigned_at = nowIso;
+        if (body.status === void 0 && prevCanonicalStatus === "nouvelle") {
+          nextCanonicalStatus = "en_cours";
+          reqItem.status = "en_cours";
+        }
+      } else {
+        reqItem.assigned_agent_id = null;
+        reqItem.assigned_agent_name = null;
+        reqItem.assigned_by = null;
+        reqItem.assigned_at = null;
+      }
+    } else if (body.assigned_agent_name !== void 0 && user.role === "admin") {
+      reqItem.assigned_agent_name = body.assigned_agent_name;
+    }
+    const synced = serializeConciergeForPreview(reqItem, { includeAdminNotes: true });
     Object.assign(reqItem, synced);
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     reqItem.updated_at = nowIso;
     reqItem.updatedAt = nowIso;
     saveLocalRequests(inMemoryRequests);
-    if (body.assigned_agent_id && body.assigned_agent_id !== previousAgentId) {
-      try {
-        enqueueNotification({
-          event_type: "agent_request_assigned",
-          recipient_type: "agent",
-          recipient_id: body.assigned_agent_id,
-          recipient_name: body.assigned_agent_name || "Agent Kinshasa",
-          recipient_email: `${body.assigned_agent_id}@kinimmo.cd`,
-          channel: "email",
-          title: `[Kinimmo Agent] Nouvelle mission de Conciergerie #${reqItem.reference || reqItem.id}`,
-          content_text: `Bonjour ${body.assigned_agent_name || "Agent"}, une nouvelle demande de conciergerie (#${reqItem.reference || reqItem.id}) pour ${reqItem.full_name} (${reqItem.project_type} - ${reqItem.property_type} \xE0 ${reqItem.commune}) vous a \xE9t\xE9 attribu\xE9e par la Direction.`,
-          metadata: { requestId: reqItem.id, agentId: body.assigned_agent_id }
+    if (nextCanonicalStatus && nextCanonicalStatus !== prevCanonicalStatus) {
+      const labelFr = CONCIERGE_STATUS_LABELS_FR[nextCanonicalStatus] || nextCanonicalStatus;
+      appendConciergeHistoryEntry(id, {
+        eventType: "status_changed",
+        label: `Statut mis \xE0 jour : ${labelFr}`,
+        actorRole: user.role === "admin" ? "admin" : "agent",
+        actorName
+      });
+      if (reqItem.user_id) {
+        pushConciergeInAppNotification({
+          userIds: [reqItem.user_id],
+          title: `Mise \xE0 jour dossier ${reqItem.reference}`,
+          message: `Votre demande est maintenant au statut \xAB ${labelFr} \xBB.`,
+          link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(reqItem.reference || "")}`,
+          metadata: { requestId: id, status: nextCanonicalStatus }
         });
-      } catch (notifErr) {
-        console.warn("Erreur notification agent:", notifErr);
       }
     }
-    return res.json({ success: true, message: "Demande mise \xE0 jour avec succ\xE8s.", data: reqItem });
+    if (body.assigned_agent_id !== void 0 && reqItem.assigned_agent_id !== previousAgentId) {
+      appendConciergeHistoryEntry(id, {
+        eventType: "assigned",
+        label: reqItem.assigned_agent_name ? `Dossier attribu\xE9 \xE0 ${reqItem.assigned_agent_name}` : "Attribution retir\xE9e",
+        actorRole: "admin",
+        actorName
+      });
+      if (reqItem.assigned_agent_id) {
+        try {
+          enqueueNotification({
+            event_type: "agent_request_assigned",
+            recipient_type: "agent",
+            recipient_id: reqItem.assigned_agent_id,
+            recipient_name: reqItem.assigned_agent_name || "Conseiller Kinimmo",
+            recipient_email: resolvedMember?.email || `${reqItem.assigned_agent_id}@kinimmo.cd`,
+            channel: "email",
+            title: `[Kinimmo] Dossier Conciergerie #${reqItem.reference} attribu\xE9`,
+            content_text: `Bonjour ${reqItem.assigned_agent_name || ""}, le dossier #${reqItem.reference} (${reqItem.full_name}, ${reqItem.commune}) vous a \xE9t\xE9 attribu\xE9.`,
+            metadata: { requestId: reqItem.id, agentId: reqItem.assigned_agent_id }
+          });
+        } catch {
+        }
+        pushConciergeInAppNotification({
+          userIds: [reqItem.assigned_agent_id],
+          title: `Dossier Conciergerie attribu\xE9 \u2022 ${reqItem.reference}`,
+          message: `${reqItem.full_name} (${reqItem.service_type || "Demande"}) \xE0 ${reqItem.commune}.`,
+          link: "/admin/conciergerie",
+          metadata: { requestId: id, reference: reqItem.reference }
+        });
+      }
+    }
+    return res.json({
+      success: true,
+      message: "Demande mise \xE0 jour avec succ\xE8s.",
+      data: serializeConciergeForPreview(reqItem, { includeAdminNotes: true })
+    });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error?.message });
+    return res.status(500).json({ success: false, error: "Erreur lors de la mise \xE0 jour." });
   }
 };
 app.patch("/api/concierge-requests/:id", handleUpdateConciergeRequest);
@@ -12344,7 +13294,6 @@ app.get("/api/users/:id", (req, res) => {
     return res.json({ success: true, user: sanitizeUser(target) });
   }
   const targetRole = String(target.role || "user").trim().toLowerCase();
-  const isIndividual = targetRole === "user" || targetRole === "owner";
   return res.json({
     success: true,
     user: {
@@ -12355,12 +13304,7 @@ app.get("/api/users/:id", (req, res) => {
       preferredCommune: target.preferredCommune,
       avatar: target.avatar,
       isVerified: Boolean(target.isVerified),
-      canContactWhatsapp: Boolean(target.whatsapp || target.phone),
-      ...!isIndividual ? {
-        phone: target.phone,
-        whatsapp: target.whatsapp,
-        email: target.email
-      } : {}
+      canContactWhatsapp: Boolean(target.whatsapp || target.phone)
     }
   });
 });
@@ -12436,6 +13380,18 @@ app.get("/api/admin/users", (req, res) => {
   if (user.role !== "admin") return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 aux administrateurs." });
   return res.json({ success: true, count: inMemoryUsers.length, users: inMemoryUsers.map(sanitizeUser) });
 });
+var handleAdminConnectedSessions = (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, error: "Authentification requise." });
+  if (user.role !== "admin") return res.status(403).json({ success: false, error: "Acc\xE8s r\xE9serv\xE9 aux administrateurs." });
+  const result = listConnectedUsersForAdmin(inMemoryUsers);
+  return res.json({
+    success: true,
+    ...result
+  });
+};
+app.get("/api/admin/sessions", handleAdminConnectedSessions);
+app.get("/api/v1/admin/sessions", handleAdminConnectedSessions);
 app.post("/api/admin/users", async (req, res) => {
   const admin = getAuthUser(req);
   if (!admin) return res.status(401).json({ success: false, error: "Authentification requise." });

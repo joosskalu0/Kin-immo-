@@ -49,7 +49,8 @@ import {
   BookOpen,
   Bell,
   Copy,
-  Play
+  Play,
+  Monitor
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { mysqlApi, DEFAULT_CONTACT_SETTINGS } from '../../services/mysqlApi';
@@ -60,6 +61,7 @@ import { AdminConciergerieManager } from './AdminConciergerieManager';
 import { AdminFraudModerationManager } from './AdminFraudModerationManager';
 import { AdminVideosModerationManager } from './AdminVideosModerationManager';
 import { AdminContentCmsManager } from './AdminContentCmsManager';
+import { AdminSessionsManager } from './AdminSessionsManager';
 import { TrustAdminDashboard } from '../Trust/TrustAdminDashboard';
 import { auditPropertyList } from '../../utils/suspiciousListingDetector';
 import { fetchConciergerieRequests, fetchPropertyVisits } from '../../services/conciergerieApi';
@@ -85,6 +87,7 @@ type TabType =
   | 'agents'
   | 'agencies'
   | 'users'
+  | 'sessions'
   | 'settings'
   | 'custom_fields'
   | 'monetization'
@@ -102,6 +105,7 @@ const ADMIN_TAB_PATHS: Record<TabType, string> = {
   agents: '/admin/agents',
   agencies: '/admin/agences',
   users: '/admin/utilisateurs',
+  sessions: '/admin/sessions',
   custom_fields: '/admin/champs',
   monetization: '/admin/facturation',
   fraud_detection: '/admin/fraude',
@@ -120,6 +124,7 @@ function resolveAdminTabFromPath(pathname: string): TabType {
   if (clean.startsWith('/admin/agents')) return 'agents';
   if (clean.startsWith('/admin/agences')) return 'agencies';
   if (clean.startsWith('/admin/utilisateurs')) return 'users';
+  if (clean.startsWith('/admin/sessions')) return 'sessions';
   if (clean.startsWith('/admin/facturation')) return 'monetization';
   if (clean.startsWith('/admin/fraude')) return 'fraud_detection';
   if (clean.startsWith('/admin/confiance')) return 'kinimmo_trust';
@@ -671,42 +676,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   }, [agentsList, agentSearch]);
 
-  // Statistiques de la Conciergerie pour le Dashboard Administrateur
+  // Statistiques de la Conciergerie pour le Dashboard Administrateur (P2)
   const conciergeStats = useMemo(() => {
-    const normalizeStatus = (raw?: string) => {
-      if (!raw) return 'new';
-      if (raw === 'nouveau') return 'new';
-      if (raw === 'en_cours') return 'searching';
-      if (raw === 'traite') return 'completed';
-      if (raw === 'archive') return 'cancelled';
-      return raw;
+    const norm = (raw?: string): string => {
+      const s = String(raw || '').trim().toLowerCase();
+      if (!s || s === 'new' || s === 'nouveau' || s === 'nouvelle') return 'nouvelle';
+      if (['en_cours', 'en cours', 'searching', 'visit_scheduled', 'negotiation'].includes(s)) return 'en_cours';
+      if (['proposition_envoyee', 'proposition envoyée', 'properties_found'].includes(s)) return 'proposition_envoyee';
+      if (['terminee', 'terminée', 'completed', 'traite'].includes(s)) return 'terminee';
+      if (['annulee', 'annulée', 'cancelled', 'archive'].includes(s)) return 'annulee';
+      return 'nouvelle';
     };
 
-    // 1. Nombre de nouvelles demandes
-    const nouvelles = conciergeRequestsList.filter(r => normalizeStatus(r.status) === 'new').length;
-
-    // 2. Demandes en cours
-    const enCours = conciergeRequestsList.filter(r => {
-      const s = normalizeStatus(r.status);
-      return ['searching', 'properties_found', 'visit_scheduled', 'negotiation', 'en_cours'].includes(s);
+    const nouvelles = conciergeRequestsList.filter((r) => norm(r.status) === 'nouvelle').length;
+    const enCours = conciergeRequestsList.filter((r) => {
+      const s = norm(r.status);
+      return s === 'en_cours' || s === 'proposition_envoyee';
     }).length;
-
-    // 3. Visites programmées
-    const visites = propertyVisitsList.filter(v => v.status === 'scheduled' || v.status === 'confirmed').length ||
-      conciergeRequestsList.filter(r => normalizeStatus(r.status) === 'visit_scheduled').length;
-
-    // 4. Demandes terminées
-    const terminees = conciergeRequestsList.filter(r => {
-      const s = normalizeStatus(r.status);
-      return s === 'completed' || s === 'traite';
-    }).length;
+    const visites = propertyVisitsList.filter((v) => v.status === 'scheduled' || v.status === 'confirmed').length;
+    const terminees = conciergeRequestsList.filter((r) => norm(r.status) === 'terminee').length;
 
     return {
       nouvelles,
       enCours,
       visites,
       terminees,
-      total: conciergeRequestsList.length
+      total: conciergeRequestsList.length,
     };
   }, [conciergeRequestsList, propertyVisitsList]);
 
@@ -826,6 +821,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           { id: 'agents' as TabType, label: `Agents (${agentsList.length})`, icon: Users },
           { id: 'agencies' as TabType, label: `Agences (${agenciesList.length})`, icon: Briefcase },
           { id: 'users' as TabType, label: `Utilisateurs (${usersList.length})`, icon: Key },
+          { id: 'sessions' as TabType, label: 'Sessions', icon: Monitor },
           { id: 'custom_fields' as TabType, label: `Champs PRO (${dbCustomFields.length || customFields.length})`, icon: SlidersHorizontal },
           { id: 'monetization' as TabType, label: 'Factures & Plans', icon: DollarSign },
           {
@@ -887,6 +883,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             { id: 'agents' as TabType, label: `Agents (${agentsList.length})`, icon: Users },
             { id: 'agencies' as TabType, label: `Agences (${agenciesList.length})`, icon: Briefcase },
             { id: 'users' as TabType, label: `Utilisateurs (${usersList.length})`, icon: Key },
+            { id: 'sessions' as TabType, label: 'Sessions', icon: Monitor },
             { id: 'custom_fields' as TabType, label: `Critères & Champs (${dbCustomFields.length || customFields.length})`, icon: SlidersHorizontal },
             { id: 'monetization' as TabType, label: 'Factures & Abonnements', icon: DollarSign },
             {
@@ -1820,6 +1817,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
           </div>
+        )}
+
+        {/* ==================================================== */}
+        {/* TAB : SESSIONS CONNECTÉES (/admin/sessions)           */}
+        {/* ==================================================== */}
+        {activeTab === 'sessions' && (
+          <AdminSessionsManager />
         )}
 
         {/* ==================================================== */}

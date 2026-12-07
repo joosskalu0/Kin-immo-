@@ -281,3 +281,76 @@ export function validatePasswordPolicy(
     label,
   };
 }
+
+const ROLE_PERMISSIONS_MAP: Record<string, string[]> = {
+  user: [
+    'listings:read',
+    'favorites:manage',
+    'alerts:manage',
+    'concierge:create',
+    'profile:update',
+  ],
+  owner: [
+    'listings:read',
+    'listings:create',
+    'listings:update_own',
+    'favorites:manage',
+    'alerts:manage',
+    'concierge:create',
+    'profile:update',
+  ],
+  agent: [
+    'listings:read',
+    'listings:create',
+    'listings:update_own',
+    'boosts:order',
+    'leads:manage',
+    'visits:manage',
+    'pro:access',
+    'concierge:manage_assigned',
+    'profile:update',
+  ],
+  agency: [
+    'listings:read',
+    'listings:create',
+    'listings:manage_agency',
+    'boosts:order',
+    'leads:manage',
+    'visits:manage',
+    'pro:access',
+    'team:manage',
+    'profile:update',
+  ],
+  admin: [
+    '*',
+    'admin:access',
+    'users:manage',
+    'listings:moderate',
+    'billing:manage',
+    'concierge:manage_all',
+    'settings:manage',
+    'trust:manage',
+  ],
+};
+
+export function getRolesAndPermissions(role?: string | null): {
+  roles: string[];
+  permissions: string[];
+} {
+  const cleanRole = String(role || 'user').trim().toLowerCase() || 'user';
+  const permissions = ROLE_PERMISSIONS_MAP[cleanRole] || ROLE_PERMISSIONS_MAP.user;
+  return {
+    roles: [cleanRole],
+    permissions: [...permissions],
+  };
+}
+
+export function isSafeInternalRedirectPath(rawPath?: string | null): boolean {
+  if (!rawPath || typeof rawPath !== 'string') return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith('/')) return false;
+  if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return false;
+  if (/[\r\n]/.test(trimmed)) return false;
+  return true;
+}
+

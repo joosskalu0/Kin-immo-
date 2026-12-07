@@ -47,11 +47,32 @@ import {
   restoreSoftHiddenProperties,
 } from '../../src/utils/billingHelpers';
 import {
+  getRolesAndPermissions,
+  isSafeInternalRedirectPath,
   normalizePhoneRdc,
   validatePasswordPolicy,
 } from '../../src/utils/authValidation';
-import { canUserPublishListings } from '../../server/authSecurity';
-import { findMatchingProperties } from '../../src/utils/propertyMatching';
+import {
+  buildExpiredSessionRedirectUrl,
+  createApiClient,
+  ApiError,
+} from '../../src/services/apiClient';
+import {
+  buildConnexionRedirectPath,
+  evaluateProtectedRouteAccess,
+} from '../../src/components/Auth/ProtectedRoute';
+import {
+  getStoredToken,
+  setStoredToken,
+} from '../../src/services/mysqlApi';
+import { canUserPublishListings, parseDeviceSummary } from '../../server/authSecurity';
+import { calculatePropertyMatch, findMatchingProperties } from '../../src/utils/propertyMatching';
+import {
+  CONCIERGE_SERVICES_P2,
+  normalizeConciergeStatusP2,
+  normalizePhoneKey,
+  validateConciergerieRequest,
+} from '../../src/utils/conciergerieValidation';
 import {
   validateAndNormalizePropertyPricing,
   getPropertyDisplayCurrencies,
@@ -948,6 +969,338 @@ describe('12. Profils P1 : Complétude, Disponibilité en direct (< 30 min) & Co
     assert.equal(sanitizeExternalUrl('data:text/html,<script>'), '');
   });
 });
+
+describe('13. Conciergerie P2 : Formulaire simple, statuts, téléphone & matching amélioré', () => {
+  it('valide une demande simple en 5 champs sans e-mail et infère projet/type depuis la description', () => {
+    assert.equal(CONCIERGE_SERVICES_P2.length, 5);
+
+    const invalid = validateConciergerieRequest({
+      service_type: 'Recherche de bien sur mesure',
+      full_name: 'Aline',
+      phone: '',
+      commune: 'Gombe',
+      budget_max: 0,
+      description: 'abc',
+    });
+    assert.equal(invalid.isValid, false);
+    assert.ok(invalid.errors.telephone);
+    assert.ok(invalid.errors.budgetMax);
+    assert.ok(invalid.errors.message);
+
+    const validNoEmail = validateConciergerieRequest({
+      service_type: 'Recherche de bien sur mesure',
+      full_name: 'Patrick Kabongo',
+      phone: '081 234 56 78',
+      commune: 'Gombe',
+      budget_max: 2500,
+      currency: 'USD',
+      description: 'Je souhaite louer un appartement meublé 3 chambres avec piscine et sécurité.',
+    });
+    assert.equal(validNoEmail.isValid, true);
+    assert.equal(validNoEmail.sanitized.email, '');
+    assert.equal(validNoEmail.sanitized.projet, 'Louer');
+    assert.equal(validNoEmail.sanitized.typeBien, 'Appartement');
+    assert.equal(validNoEmail.sanitized.status, 'nouvelle');
+  });
+
+  it('normalise les statuts P2 et legacy vers les 5 statuts canoniques et unifie les téléphones RDC', () => {
+    assert.equal(normalizeConciergeStatusP2('new'), 'nouvelle');
+    assert.equal(normalizeConciergeStatusP2('searching'), 'en_cours');
+    assert.equal(normalizeConciergeStatusP2('visit_scheduled'), 'en_cours');
+    assert.equal(normalizeConciergeStatusP2('properties_found'), 'proposition_envoyee');
+    assert.equal(normalizeConciergeStatusP2('completed'), 'terminee');
+    assert.equal(normalizeConciergeStatusP2('traite'), 'terminee');
+    assert.equal(normalizeConciergeStatusP2('cancelled'), 'annulee');
+    assert.equal(normalizeConciergeStatusP2('archive'), 'annulee');
+
+    assert.equal(normalizePhoneKey('081 234 56 78'), '812345678');
+    assert.equal(normalizePhoneKey('+243812345678'), '812345678');
+    assert.equal(normalizePhoneKey('00243 812 345 678'), '812345678');
+  });
+
+  it('calcule le score de matching depuis description/budget USD-CDF et exclut les annonces indisponibles', () => {
+    const request = {
+      service_type: 'Recherche de bien sur mesure',
+      commune: 'Gombe',
+      budget_max: 2500,
+      currency: 'USD',
+      description: 'Cherche à louer appartement 3 chambres avec piscine et générateur à Gombe',
+    };
+
+    const perfectRent = makeProperty({
+      id: 'prop_rent_perfect',
+      title: 'Appartement standing 3 chambres avec piscine',
+      description: 'Appartement meublé à louer avec générateur et sécurité 24/7',
+      status: 'for-rent',
+      type: 'apartment',
+      commune: 'Gombe',
+      price: 2200,
+      currency: 'USD',
+      bedrooms: 3,
+      amenities: ['Piscine', 'Générateur'],
+      published: true,
+    });
+
+    const cdfRent = makeProperty({
+      id: 'prop_rent_cdf',
+      title: 'Appartement confortable Gombe',
+      description: 'À louer à Gombe',
+      status: 'for-rent',
+      type: 'apartment',
+      commune: 'Gombe',
+      price: 5600000, // 2000 USD à 2800
+      currency: 'CDF',
+      bedrooms: 3,
+      published: true,
+    });
+
+    const wrongIntentSale = makeProperty({
+      id: 'prop_sale_conflict',
+      title: 'Appartement à vendre à Gombe',
+      status: 'for-sale',
+      type: 'apartment',
+      commune: 'Gombe',
+      price: 2400, // même si bas prix, conflit vente vs location
+      currency: 'USD',
+      bedrooms: 3,
+      published: true,
+    });
+
+    const soldOrUnpublished = makeProperty({
+      id: 'prop_sold',
+      status: 'sold',
+      published: true,
+    });
+
+    const matches = findMatchingProperties(
+      request,
+      [wrongIntentSale, cdfRent, soldOrUnpublished, perfectRent],
+      { minScore: 20, exchangeRate: 2800 }
+    );
+
+    assert.equal(matches.some((m) => m.property.id === 'prop_sold'), false);
+    assert.equal(matches[0].property.id, 'prop_rent_perfect');
+    assert.ok(matches[0].score >= 85);
+    assert.ok(matches.some((m) => m.property.id === 'prop_rent_cdf'));
+
+    const conflictScore = calculatePropertyMatch(request, wrongIntentSale, 2800);
+    assert.ok(conflictScore.reasons.some((r) => r.includes('vente vs location')));
+    assert.ok(matches[0].score > conflictScore.totalScore);
+  });
+});
+
+describe('14. État de connexion de bout en bout (apiClient, ProtectedRoute, rôles & zéro stockage local)', () => {
+  it('résout les rôles et permissions serveur/client et bloque les redirections ?next= externes', () => {
+    const agentAuth = getRolesAndPermissions('agent');
+    assert.deepEqual(agentAuth.roles, ['agent']);
+    assert.ok(agentAuth.permissions.includes('listings:create'));
+    assert.ok(agentAuth.permissions.includes('pro:access'));
+
+    const adminAuth = getRolesAndPermissions('admin');
+    assert.deepEqual(adminAuth.roles, ['admin']);
+    assert.ok(adminAuth.permissions.includes('*'));
+    assert.ok(adminAuth.permissions.includes('admin:access'));
+
+    assert.equal(isSafeInternalRedirectPath('/publier?draft=1'), true);
+    assert.equal(isSafeInternalRedirectPath('/pro/annonces'), true);
+    assert.equal(isSafeInternalRedirectPath('//evil.example.com'), false);
+    assert.equal(isSafeInternalRedirectPath('/\\evil.example.com'), false);
+    assert.equal(isSafeInternalRedirectPath('https://evil.example.com'), false);
+    assert.equal(isSafeInternalRedirectPath('/compte\r\nSet-Cookie: a=b'), false);
+
+    assert.equal(buildConnexionRedirectPath('/publier?draft=1'), '/connexion?next=%2Fpublier%3Fdraft%3D1');
+    assert.equal(buildConnexionRedirectPath('//evil.com'), '/connexion');
+    assert.equal(buildExpiredSessionRedirectUrl('/pro/annonces'), '/connexion?expired=1&next=%2Fpro%2Fannonces');
+  });
+
+  it('évalue correctement ProtectedRoute : chargement, non connecté, mauvais rôle (403) et autorisé', () => {
+    const basicUser: User = {
+      id: 'u_std',
+      name: 'Client Kinimmo',
+      email: 'client@kinimmo.cd',
+      role: 'user',
+      planId: 'free',
+      avatar: '',
+    };
+    const adminUser: User = {
+      id: 'u_adm',
+      name: 'Admin Kinimmo',
+      email: 'admin@kinimmo.cd',
+      role: 'admin',
+      planId: 'pro_elite',
+      avatar: '',
+    };
+
+    assert.equal(
+      evaluateProtectedRouteAccess({ status: 'loading', user: null, allowedRoles: ['admin'] }),
+      'loading'
+    );
+    assert.equal(
+      evaluateProtectedRouteAccess({ status: 'unauthenticated', user: null, allowedRoles: ['user'] }),
+      'unauthenticated'
+    );
+    assert.equal(
+      evaluateProtectedRouteAccess({ status: 'authenticated', user: basicUser, allowedRoles: ['admin'] }),
+      'forbidden'
+    );
+    assert.equal(
+      evaluateProtectedRouteAccess({ status: 'authenticated', user: basicUser, requiredPermissions: ['pro:access'] }),
+      'forbidden'
+    );
+    assert.equal(
+      evaluateProtectedRouteAccess({ status: 'authenticated', user: basicUser, allowedRoles: ['user', 'owner'] }),
+      'allowed'
+    );
+    assert.equal(
+      evaluateProtectedRouteAccess({ status: 'authenticated', user: adminUser, allowedRoles: ['admin'], requiredPermissions: ['billing:manage'] }),
+      'allowed'
+    );
+  });
+
+  it('apiClient sur erreur 401 tente un seul refresh puis rejoue la requête (single-flight)', async () => {
+    let fetchCalls = 0;
+    let refreshCalls = 0;
+    let unauthorizedCalled = 0;
+
+    const client = createApiClient({
+      fetchFn: async () => {
+        fetchCalls++;
+        // Les 2 appels concurrents reçoivent initialement 401, puis 200 après le refresh unique
+        if (refreshCalls === 0) {
+          return new Response(JSON.stringify({ success: false, message: 'Token expiré' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ success: true, item: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+      refreshFn: async () => {
+        refreshCalls++;
+        await new Promise((r) => setTimeout(r, 15));
+        return true;
+      },
+      onUnauthorized: () => {
+        unauthorizedCalled++;
+      },
+    });
+
+    const [resA, resB] = await Promise.all([
+      client.get('/v1/auth/me'),
+      client.get('/v1/auth/me'),
+    ]);
+
+    assert.equal(resA.item, 'ok');
+    assert.equal(resB.item, 'ok');
+    assert.equal(refreshCalls, 1, 'Un seul appel refresh single-flight attendu');
+    assert.equal(fetchCalls, 4, 'Chaque requête doit être rejouée exactement une fois après refresh');
+    assert.equal(unauthorizedCalled, 0);
+  });
+
+  it('apiClient si refresh échoue vide l état et redirige avec un message clair', async () => {
+    let clearedCount = 0;
+    let redirectCtx: any = null;
+    let refreshCalls = 0;
+
+    const client = createApiClient({
+      getCurrentPath: () => '/pro/annonces',
+      fetchFn: async () =>
+        new Response(JSON.stringify({ success: false, message: 'Session expirée' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      refreshFn: async () => {
+        refreshCalls++;
+        return false;
+      },
+      clearAuthState: () => {
+        clearedCount++;
+      },
+      onUnauthorized: (ctx) => {
+        redirectCtx = ctx;
+      },
+    });
+
+    await assert.rejects(
+      async () => client.get('/properties/my'),
+      (err: any) => err instanceof ApiError && err.status === 401
+    );
+
+    assert.equal(refreshCalls, 1);
+    assert.equal(clearedCount, 1);
+    assert.ok(redirectCtx);
+    assert.equal(redirectCtx.currentPath, '/pro/annonces');
+    assert.match(redirectCtx.message, /session a expiré/i);
+  });
+
+  it('garantit qu aucun jeton n est stocké dans localStorage ni sessionStorage', () => {
+    const fakeStorage = new Map<string, string>();
+    const prevWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => fakeStorage.get(k) ?? null,
+        setItem: (k: string, v: string) => fakeStorage.set(k, v),
+        removeItem: (k: string) => fakeStorage.delete(k),
+      },
+      sessionStorage: {
+        getItem: (k: string) => fakeStorage.get(k) ?? null,
+        setItem: (k: string, v: string) => fakeStorage.set(k, v),
+        removeItem: (k: string) => fakeStorage.delete(k),
+      },
+    };
+    try {
+      fakeStorage.set('kinimmo_token', 'jwt-heritage');
+      setStoredToken('secret-jwt-123');
+      assert.equal(getStoredToken(), null);
+      assert.equal(fakeStorage.has('kinimmo_token'), false);
+      assert.equal(fakeStorage.size, 0);
+    } finally {
+      (globalThis as any).window = prevWindow;
+    }
+
+    // Audit statique des modules d'authentification client
+    const authFiles = [
+      'src/context/AuthContext.tsx',
+      'src/services/apiClient.ts',
+      'src/services/secureFetch.ts',
+      'src/components/Auth/ProtectedRoute.tsx',
+    ];
+    for (const rel of authFiles) {
+      const code = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+      assert.equal(/localStorage\.setItem|sessionStorage\.setItem/.test(code), false, `${rel} ne doit jamais écrire dans localStorage ou sessionStorage`);
+    }
+  });
+
+  it('résume proprement les appareils connectés depuis le User-Agent pour la console Admin', () => {
+    const winChrome = parseDeviceSummary(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+    );
+    assert.equal(winChrome.browser, 'Chrome');
+    assert.equal(winChrome.os, 'Windows');
+    assert.equal(winChrome.deviceType, 'desktop');
+    assert.equal(winChrome.label, 'Chrome · Windows');
+
+    const iphoneSafari = parseDeviceSummary(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+    );
+    assert.equal(iphoneSafari.browser, 'Safari');
+    assert.equal(iphoneSafari.os, 'iPhone');
+    assert.equal(iphoneSafari.deviceType, 'mobile');
+    assert.equal(iphoneSafari.label, 'Safari · iPhone');
+
+    const androidFirefox = parseDeviceSummary(
+      'Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0'
+    );
+    assert.equal(androidFirefox.browser, 'Firefox');
+    assert.equal(androidFirefox.os, 'Android');
+    assert.equal(androidFirefox.deviceType, 'mobile');
+    assert.equal(androidFirefox.label, 'Firefox · Android');
+  });
+});
+
+
 
 
 

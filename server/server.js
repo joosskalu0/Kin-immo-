@@ -119,8 +119,10 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// Montage des routes sous /api/*
+// Montage des routes sous /api/* et /api/v1/auth
+app.use('/api/v1/auth', authRoutes);
 app.use('/api/auth', authRoutes);
+app.use('/auth', authRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/properties', propertiesRoutes);
 app.use('/api/agents', agentsRoutes);

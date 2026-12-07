@@ -102,23 +102,57 @@ export async function ensureCsrfToken(forceRefresh = false): Promise<string | nu
   }
 }
 
+export interface UnauthorizedContext {
+  endpoint: string;
+  message: string;
+  currentPath: string;
+}
+
+type UnauthorizedHandler = (ctx: UnauthorizedContext) => void;
+let registeredUnauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  registeredUnauthorizedHandler = handler;
+}
+
+export function triggerUnauthorizedHandler(ctx: UnauthorizedContext): void {
+  clearInMemoryAuth();
+  if (registeredUnauthorizedHandler) {
+    registeredUnauthorizedHandler(ctx);
+  }
+}
+
 export async function refreshSessionSingleFlight(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
 
   refreshPromise = (async () => {
-    const csrfToken = await ensureCsrfToken();
+    let csrfToken = await ensureCsrfToken();
     const candidates = getCandidateApiBaseUrls();
 
     for (const baseUrl of candidates) {
       try {
-        const res = await fetch(`${baseUrl}/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: buildSecurityHeaders(undefined, { csrfToken }),
-          body: JSON.stringify({}),
-        });
+        const executeRefresh = async (token?: string | null) =>
+          fetch(`${baseUrl}/auth/refresh`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: buildSecurityHeaders(undefined, { csrfToken: token }),
+            body: JSON.stringify({}),
+          });
+
+        let res = await executeRefresh(csrfToken);
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (ct.includes('text/html')) continue;
+
+        if (res.status === 403) {
+          const errBody = await res.clone().json().catch(() => ({}));
+          if (errBody?.code === 'CSRF_INVALID') {
+            csrfToken = await ensureCsrfToken(true);
+            if (csrfToken) {
+              res = await executeRefresh(csrfToken);
+            }
+          }
+        }
+
         const json = await res.json().catch(() => ({}));
         setResolvedApiBaseUrl(baseUrl);
         if (json?.csrfToken) {
@@ -143,18 +177,19 @@ function isMutatingMethod(method?: string): boolean {
 }
 
 function shouldSkipAutoRefresh(endpoint: string): boolean {
-  return /^\/auth\/(login|register|refresh|logout|csrf)/i.test(endpoint);
+  return /^(?:\/api)?\/(?:v1\/)?auth\/(login|register|refresh|logout|csrf)/i.test(endpoint);
 }
 
 export interface SecureFetchOptions extends RequestInit {
   skipAutoRefresh?: boolean;
+  skipUnauthorizedRedirect?: boolean;
 }
 
 export async function secureFetch(
   endpoint: string,
   options: SecureFetchOptions = {}
 ): Promise<Response> {
-  const { skipAutoRefresh, ...fetchOptions } = options;
+  const { skipAutoRefresh, skipUnauthorizedRedirect, ...fetchOptions } = options;
   const method = (fetchOptions.method || 'GET').toUpperCase();
   const isMutation = isMutatingMethod(method);
   const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
@@ -210,6 +245,18 @@ export async function secureFetch(
         const refreshed = await refreshSessionSingleFlight();
         if (refreshed) {
           response = await executeRequest(inMemoryCsrfToken);
+        }
+
+        if ((!refreshed || response.status === 401) && !skipUnauthorizedRedirect) {
+          const currentPath =
+            typeof window !== 'undefined'
+              ? `${window.location.pathname || '/'}${window.location.search || ''}`
+              : '/';
+          triggerUnauthorizedHandler({
+            endpoint,
+            message: 'Votre session a expiré. Veuillez vous reconnecter.',
+            currentPath,
+          });
         }
       }
 

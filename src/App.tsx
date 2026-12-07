@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { AuthProvider, createAppQueryClient } from './context/AuthContext';
 import { AppProvider, useApp } from './context/AppContext';
+import { ProtectedRoute } from './components/Auth/ProtectedRoute';
 import { trackPageView, initAllTracking } from './utils/analytics';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header } from './components/Header';
@@ -586,7 +589,9 @@ const AppContent: React.FC = () => {
     return (
       <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-[#1D4ED8] selection:text-white">
         <Suspense fallback={<RouteLoadingFallback />}>
-          <AdminPortal onReturnHome={() => navigateToPath('/')} />
+          <ProtectedRoute allowedRoles={['admin']} onNavigatePath={navigateToPath}>
+            <AdminPortal onReturnHome={() => navigateToPath('/')} />
+          </ProtectedRoute>
         </Suspense>
       </div>
     );
@@ -669,13 +674,19 @@ const AppContent: React.FC = () => {
         {route.tab === 'alerts' && <AlertsPage onNavigatePath={navigateToPath} />}
 
         {route.tab === 'account' && (
-          <AccountPage
-            accountSection={route.accountSection}
-            onNavigatePath={navigateToPath}
-          />
+          <ProtectedRoute onNavigatePath={navigateToPath}>
+            <AccountPage
+              accountSection={route.accountSection}
+              onNavigatePath={navigateToPath}
+            />
+          </ProtectedRoute>
         )}
 
-        {route.tab === 'security' && <SecurityPage onNavigatePath={navigateToPath} />}
+        {route.tab === 'security' && (
+          <ProtectedRoute onNavigatePath={navigateToPath}>
+            <SecurityPage onNavigatePath={navigateToPath} />
+          </ProtectedRoute>
+        )}
 
         {route.tab === 'auth' && (
           <AuthPage
@@ -686,24 +697,36 @@ const AppContent: React.FC = () => {
         )}
 
         {route.tab === 'publish' && (
-          <PublishPage editPropertyId={route.editPropertyId} onNavigatePath={navigateToPath} />
+          <ProtectedRoute onNavigatePath={navigateToPath}>
+            <PublishPage editPropertyId={route.editPropertyId} onNavigatePath={navigateToPath} />
+          </ProtectedRoute>
         )}
 
         {route.tab === 'boost' && (
-          <BoostPage
-            propertyId={route.boostPropertyId}
-            invoiceId={route.boostInvoiceId}
-            optionId={route.boostOptionId}
+          <ProtectedRoute
+            allowedRoles={['owner', 'agent', 'agency', 'admin']}
             onNavigatePath={navigateToPath}
-          />
+          >
+            <BoostPage
+              propertyId={route.boostPropertyId}
+              invoiceId={route.boostInvoiceId}
+              optionId={route.boostOptionId}
+              onNavigatePath={navigateToPath}
+            />
+          </ProtectedRoute>
         )}
 
         {route.tab === 'pro' && (
-          <ProWorkspacePage
-            proSection={route.proSection}
-            proSubSection={route.proSubSection}
+          <ProtectedRoute
+            allowedRoles={['agent', 'agency', 'admin']}
             onNavigatePath={navigateToPath}
-          />
+          >
+            <ProWorkspacePage
+              proSection={route.proSection}
+              proSubSection={route.proSubSection}
+              onNavigatePath={navigateToPath}
+            />
+          </ProtectedRoute>
         )}
 
         {route.tab === 'visites' && (
@@ -732,6 +755,7 @@ const AppContent: React.FC = () => {
           <ConciergeriePage
             onReturnHome={() => navigateToPath('/')}
             onExploreProperties={() => navigateToPath('/rechercher')}
+            onNavigatePath={navigateToPath}
           />
         )}
 
@@ -777,6 +801,7 @@ const AppContent: React.FC = () => {
 
       <FloatingConciergeWidget
         onNavigateToConciergerie={() => navigateToPath('/conciergerie')}
+        onNavigateToTrack={() => navigateToPath('/conciergerie?tab=suivi')}
       />
 
       <AgentInviteModal />
@@ -787,12 +812,18 @@ const AppContent: React.FC = () => {
   );
 };
 
+const appQueryClient = createAppQueryClient();
+
 export default function App() {
   return (
     <ErrorBoundary>
-      <AppProvider>
-        <AppContent />
-      </AppProvider>
+      <QueryClientProvider client={appQueryClient}>
+        <AuthProvider>
+          <AppProvider>
+            <AppContent />
+          </AppProvider>
+        </AuthProvider>
+      </QueryClientProvider>
     </ErrorBoundary>
   );
 }

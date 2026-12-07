@@ -587,6 +587,12 @@ export function getAuthenticatedUserFromCookies(
     const user = users.find((u) => u.id === decoded.sub);
     if (!user) return null;
 
+    const lastActiveMs = new Date(session.lastActiveAt || 0).getTime();
+    if (!Number.isFinite(lastActiveMs) || Date.now() - lastActiveMs > 30_000) {
+      session.lastActiveAt = new Date().toISOString();
+      saveJsonArray(SESSIONS_FILE, inMemorySessions);
+    }
+
     return { user, sessionId: session.id };
   } catch {
     return null;
@@ -652,6 +658,159 @@ export function listActiveSessionsForUser(userId: string, currentSessionId?: str
       expiresAt: s.expiresAt,
       isCurrent: Boolean(currentSessionId && s.id === currentSessionId),
     }));
+}
+
+export const ONLINE_SESSION_THRESHOLD_MS = 5 * 60 * 1000;
+
+export interface ParsedDeviceSummary {
+  label: string;
+  deviceType: 'mobile' | 'tablet' | 'desktop';
+  browser: string;
+  os: string;
+}
+
+export function parseDeviceSummary(rawUserAgent: string): ParsedDeviceSummary {
+  const ua = String(rawUserAgent || '').trim();
+  const lower = ua.toLowerCase();
+
+  let browser = 'Navigateur Web';
+  if (/edg\//i.test(ua)) browser = 'Edge';
+  else if (/opr\//i.test(ua) || /opera/i.test(lower)) browser = 'Opera';
+  else if (/firefox|fxios/i.test(lower)) browser = 'Firefox';
+  else if (/samsungbrowser/i.test(lower)) browser = 'Samsung Internet';
+  else if (/chrome|crios|headlesschrome/i.test(lower)) browser = 'Chrome';
+  else if (/safari/i.test(lower)) browser = 'Safari';
+
+  let os = 'Appareil inconnu';
+  let deviceType: 'mobile' | 'tablet' | 'desktop' = 'desktop';
+
+  if (/ipad|tablet/i.test(lower)) {
+    os = 'iPadOS / Tablette';
+    deviceType = 'tablet';
+  } else if (/iphone/i.test(lower)) {
+    os = 'iPhone';
+    deviceType = 'mobile';
+  } else if (/android/i.test(lower)) {
+    os = 'Android';
+    deviceType = /mobile/i.test(lower) ? 'mobile' : 'tablet';
+  } else if (/windows/i.test(lower)) {
+    os = 'Windows';
+    deviceType = 'desktop';
+  } else if (/mac os x|macintosh/i.test(lower)) {
+    os = 'macOS';
+    deviceType = 'desktop';
+  } else if (/linux/i.test(lower)) {
+    os = 'Linux';
+    deviceType = 'desktop';
+  }
+
+  return {
+    label: os === 'Appareil inconnu' ? browser : `${browser} · ${os}`,
+    deviceType,
+    browser,
+    os,
+  };
+}
+
+export function listConnectedUsersForAdmin(users: StoredAccountRecord[], nowMs = Date.now()) {
+  pruneExpiredAuthData();
+
+  const userById = new Map<string, StoredAccountRecord>();
+  for (const u of users) {
+    if (u && u.id) userById.set(u.id, u);
+  }
+
+  const grouped = new Map<
+    string,
+    {
+      user: StoredAccountRecord;
+      sessions: SessionFamilyRecord[];
+    }
+  >();
+
+  for (const session of inMemorySessions) {
+    if (session.revokedAt) continue;
+    const expiresMs = new Date(session.expiresAt).getTime();
+    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) continue;
+
+    const user = userById.get(session.userId);
+    if (!user) continue;
+
+    const existing = grouped.get(user.id);
+    if (existing) {
+      existing.sessions.push(session);
+    } else {
+      grouped.set(user.id, { user, sessions: [session] });
+    }
+  }
+
+  const connectedUsers = Array.from(grouped.values()).map(({ user, sessions }) => {
+    const sortedSessions = [...sessions].sort(
+      (a, b) => new Date(b.lastActiveAt || b.createdAt).getTime() - new Date(a.lastActiveAt || a.createdAt).getTime()
+    );
+
+    const devices = sortedSessions.map((s) => {
+      const parsed = parseDeviceSummary(s.userAgent);
+      const lastActiveStr = s.lastActiveAt || s.createdAt;
+      const lastActiveMs = new Date(lastActiveStr).getTime();
+      const isOnline = Number.isFinite(lastActiveMs) && nowMs - lastActiveMs <= ONLINE_SESSION_THRESHOLD_MS;
+      return {
+        id: s.id,
+        label: parsed.label,
+        deviceType: parsed.deviceType,
+        browser: parsed.browser,
+        os: parsed.os,
+        lastActiveAt: lastActiveStr,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+        isOnline,
+      };
+    });
+
+    const latestLastActive = devices[0]?.lastActiveAt || user.lastActiveAt || new Date(nowMs).toISOString();
+    const isOnline = devices.some((d) => d.isOnline);
+    const primaryDevice = devices[0]
+      ? {
+          label: devices[0].label,
+          deviceType: devices[0].deviceType,
+          browser: devices[0].browser,
+          os: devices[0].os,
+        }
+      : parseDeviceSummary('');
+
+    return {
+      userId: user.id,
+      name: user.name || 'Utilisateur Kinimmo',
+      email: user.email || null,
+      phone: user.phone || null,
+      role: user.role || 'user',
+      avatar: user.avatar || '',
+      agencyName: user.agencyName || null,
+      status: isOnline ? ('online' as const) : ('active' as const),
+      lastActiveAt: latestLastActive,
+      deviceCount: devices.length,
+      primaryDevice,
+      devices,
+    };
+  });
+
+  connectedUsers.sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'online' ? -1 : 1;
+    return new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
+  });
+
+  const onlineNowCount = connectedUsers.filter((u) => u.status === 'online').length;
+  const activeSessionsCount = connectedUsers.reduce((sum, u) => sum + u.deviceCount, 0);
+
+  return {
+    summary: {
+      connectedUsersCount: connectedUsers.length,
+      onlineNowCount,
+      activeSessionsCount,
+      generatedAt: new Date(nowMs).toISOString(),
+    },
+    connectedUsers,
+  };
 }
 
 // ------------------------------------------------------------

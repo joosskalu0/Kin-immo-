@@ -401,5 +401,133 @@ describe('API : Chaque route, chaque rôle, accès sans jeton, mauvais rôle, va
     assert.equal(switchedToSale.data.property.advanceMonths, undefined);
     assert.equal(switchedToSale.data.property.isNegotiable, false);
   });
+
+  it('gère GET /api/v1/auth/me (rôles/permissions ou 401), POST /auth/refresh (renouvellement ou 401) et POST /auth/logout (suppression cookie)', async () => {
+    // 1. Non connecté -> GET /api/v1/auth/me retourne 401
+    const unauthMe = await anon.request('/api/v1/auth/me');
+    assert.equal(unauthMe.status, 401);
+
+    // 2. Session valide -> GET /api/v1/auth/me retourne utilisateur + roles + permissions
+    const sessionClient = new ApiTestClient(srv.baseUrl);
+    const loginRes = await sessionClient.login('courtier.rbac@kinimmo.cd', 'Km!72Vx#2026Qp');
+    assert.equal(loginRes.status, 200);
+
+    const meRes = await sessionClient.request('/api/v1/auth/me');
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.data.user.email, 'courtier.rbac@kinimmo.cd');
+    assert.deepEqual(meRes.data.roles, ['agent']);
+    assert.ok(Array.isArray(meRes.data.permissions) && meRes.data.permissions.includes('pro:access'));
+
+    // 3. POST /auth/refresh renouvelle la session et fait tourner les cookies
+    const oldRefreshCookie = sessionClient.cookies.get('kinimmo_refresh');
+    assert.ok(oldRefreshCookie, 'Cookie HttpOnly kinimmo_refresh attendu après login');
+
+    const refreshRes = await sessionClient.request('/auth/refresh', {
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(refreshRes.status, 200);
+    assert.equal(refreshRes.data.success, true);
+    assert.deepEqual(refreshRes.data.roles, ['agent']);
+    const newRefreshCookie = sessionClient.cookies.get('kinimmo_refresh');
+    assert.ok(newRefreshCookie && newRefreshCookie !== oldRefreshCookie, 'Le jeton refresh doit être renouvelé');
+
+    // L'ancien jeton refresh réutilisé (expiré/révoqué) doit être rejeté avec 401
+    const staleClient = new ApiTestClient(srv.baseUrl);
+    await staleClient.initCsrf();
+    staleClient.cookies.set('kinimmo_refresh', oldRefreshCookie);
+    const staleRefresh = await staleClient.request('/auth/refresh', {
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(staleRefresh.status, 401);
+
+    // 4. POST /auth/logout supprime les cookies et révoque la session
+    const logoutRes = await sessionClient.request('/auth/logout', {
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(logoutRes.status, 200);
+    const setCookies: string[] =
+      typeof (logoutRes.headers as any).getSetCookie === 'function'
+        ? (logoutRes.headers as any).getSetCookie()
+        : [];
+    assert.ok(
+      setCookies.some((c) => c.startsWith('kinimmo_access=') && /Max-Age=0/i.test(c)),
+      'POST /auth/logout doit supprimer le cookie kinimmo_access'
+    );
+    assert.ok(
+      setCookies.some((c) => c.startsWith('kinimmo_refresh=') && /Max-Age=0/i.test(c)),
+      'POST /auth/logout doit supprimer le cookie kinimmo_refresh'
+    );
+
+    const meAfterLogout = await sessionClient.request('/api/v1/auth/me');
+    assert.equal(meAfterLogout.status, 401);
+  });
+
+  it('GET /api/admin/sessions impose le rôle admin et agrège les utilisateurs connectés et leurs appareils', async () => {
+    const anonSessions = await anon.request('/api/admin/sessions');
+    assert.equal(anonSessions.status, 401);
+
+    const agentForbidden = await agentClient.request('/api/admin/sessions');
+    assert.equal(agentForbidden.status, 403);
+
+    // Connecter le même compte propriétaire depuis deux appareils distincts
+    const device1 = new ApiTestClient(srv.baseUrl);
+    const d1Reg = await device1.register({
+      name: 'Proprio Sessions RBAC',
+      email: 'proprio.rbac@kinimmo.cd',
+      phone: '+243810100188',
+      password: 'Km!71Vx#2026Qp',
+      role: 'owner',
+    });
+    assert.equal(d1Reg.status, 201);
+
+    const device2 = new ApiTestClient(srv.baseUrl);
+    const d2Login = await device2.login('proprio.rbac@kinimmo.cd', 'Km!71Vx#2026Qp');
+    assert.equal(d2Login.status, 200);
+
+    const adminView1 = await adminClient.request('/api/admin/sessions');
+    assert.equal(adminView1.status, 200);
+    assert.equal(adminView1.data.success, true);
+    assert.ok(adminView1.data.summary.connectedUsersCount >= 2);
+    assert.ok(adminView1.data.summary.onlineNowCount >= 2);
+
+    const proprioEntry = adminView1.data.connectedUsers.find(
+      (u: any) => u.email === 'proprio.rbac@kinimmo.cd'
+    );
+    assert.ok(proprioEntry, 'Le compte connecté doit apparaître dans GET /api/admin/sessions');
+    assert.equal(proprioEntry.role, 'owner');
+    assert.equal(proprioEntry.status, 'online');
+    assert.equal(proprioEntry.deviceCount, 2);
+    assert.equal(proprioEntry.devices.length, 2);
+    assert.ok(proprioEntry.primaryDevice?.label);
+    assert.equal(proprioEntry.passwordHash, undefined);
+    assert.equal(proprioEntry.devices[0].currentTokenHash, undefined);
+
+    // Déconnexion d'un appareil -> deviceCount passe à 1
+    const logout1 = await device1.request('/auth/logout', { method: 'POST', body: {} });
+    assert.equal(logout1.status, 200);
+
+    const adminView2 = await adminClient.request('/api/v1/admin/sessions');
+    assert.equal(adminView2.status, 200);
+    const proprioAfterOneLogout = adminView2.data.connectedUsers.find(
+      (u: any) => u.email === 'proprio.rbac@kinimmo.cd'
+    );
+    assert.ok(proprioAfterOneLogout);
+    assert.equal(proprioAfterOneLogout.deviceCount, 1);
+
+    // Déconnexion du dernier appareil -> disparaît de la liste des utilisateurs connectés
+    const logout2 = await device2.request('/auth/logout', { method: 'POST', body: {} });
+    assert.equal(logout2.status, 200);
+
+    const adminView3 = await adminClient.request('/api/admin/sessions');
+    assert.equal(adminView3.status, 200);
+    const proprioAfterAllLogouts = adminView3.data.connectedUsers.find(
+      (u: any) => u.email === 'proprio.rbac@kinimmo.cd'
+    );
+    assert.equal(proprioAfterAllLogouts, undefined);
+  });
 });
+
 

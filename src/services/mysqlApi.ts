@@ -1,4 +1,4 @@
-import { Advertisement, AdSenseConfig, SiteContactSettings, VipConciergeSettings, VisibilityOption, PropertyVideo, PropertyVideoStatus, PropertyUserReport, PaymentMethodConfig } from '../types';
+import { Advertisement, AdSenseConfig, SiteContactSettings, VipConciergeSettings, VisibilityOption, PropertyVideo, PropertyVideoStatus, PropertyUserReport, PaymentMethodConfig, AdminConnectedSessionsResponse } from '../types';
 import { getDefaultPlans, normalizePlan, DEFAULT_PAYMENT_METHODS_LIST } from '../utils/billingHelpers';
 import { DEFAULT_FEATURED_SLOTS_LIMIT, parseFeaturedSlotsLimit, resolveBoostPrimaryLabel } from '../utils/boostHelpers';
 import { getApiBaseUrl, getCandidateApiBaseUrls, setResolvedApiBaseUrl, resolvePropertyMedia } from '../utils/mediaUrl';
@@ -239,7 +239,7 @@ export const clearStoredToken = (): void => {
 // Wrapper générique fetch sécurisé (cookies HttpOnly + CSRF + rafraîchissement transparent)
 async function apiRequest<T = any>(
   endpoint: string,
-  options: RequestInit & { skipAutoRefresh?: boolean } = {}
+  options: RequestInit & { skipAutoRefresh?: boolean; skipUnauthorizedRedirect?: boolean } = {}
 ): Promise<{ success: boolean; status?: number; data?: T; message?: string; error?: string; [key: string]: any }> {
   try {
     const response = await secureFetch(endpoint, options);
@@ -350,12 +350,12 @@ export const mysqlApi = {
     return { success: true };
   },
 
-  async getMe() {
-    return apiRequest('/auth/me');
+  async getMe(options?: { skipAutoRefresh?: boolean; skipUnauthorizedRedirect?: boolean }) {
+    return apiRequest('/v1/auth/me', options);
   },
 
   async getSession() {
-    return apiRequest('/auth/session', { skipAutoRefresh: true });
+    return apiRequest('/auth/session', { skipAutoRefresh: true, skipUnauthorizedRedirect: true });
   },
 
   async updateProfile(profileData: any) {
@@ -702,6 +702,10 @@ export const mysqlApi = {
   // 7. Administration
   async getAdminStats() {
     return apiRequest('/admin/stats');
+  },
+
+  async getAdminConnectedSessions(): Promise<AdminConnectedSessionsResponse> {
+    return (await apiRequest('/admin/sessions')) as AdminConnectedSessionsResponse;
   },
 
   async adminGetUsers(role?: string, search?: string) {

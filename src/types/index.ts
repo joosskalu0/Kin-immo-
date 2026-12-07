@@ -392,6 +392,8 @@ export interface User {
   phone?: string;
   whatsapp?: string;
   role: UserRole;
+  roles?: string[];
+  permissions?: string[];
   avatar: string;
   agentId?: string;
   agencyId?: string;
@@ -864,6 +866,11 @@ export type ConciergerieTypeBien =
   | 'Autre';
 
 export type ConciergerieService =
+  | 'Recherche de bien sur mesure'
+  | 'Visite accompagnée'
+  | 'Vérification de documents'
+  | 'Mise en relation avec un juriste ou un notaire'
+  | 'Autre demande'
   | 'Recherche de biens'
   | 'Organisation de visites'
   | 'Accompagnement à la location'
@@ -871,7 +878,15 @@ export type ConciergerieService =
   | 'Vérification des informations disponibles'
   | 'Autre';
 
+export type ConciergeCanonicalStatus =
+  | 'nouvelle'
+  | 'en_cours'
+  | 'proposition_envoyee'
+  | 'terminee'
+  | 'annulee';
+
 export type ConciergeRequestStatus =
+  | ConciergeCanonicalStatus
   | 'new'
   | 'searching'
   | 'properties_found'
@@ -880,6 +895,54 @@ export type ConciergeRequestStatus =
   | 'completed'
   | 'cancelled';
 
+export type ConciergeProposalClientStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface ConciergeProposalRecord {
+  id: string;
+  request_id: string;
+  property_id: string;
+  match_score: number;
+  match_reasons: string[];
+  proposed_by?: string | null;
+  proposed_by_name?: string | null;
+  team_note?: string | null;
+  client_status: ConciergeProposalClientStatus;
+  client_comment?: string | null;
+  responded_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+  property?: Partial<Property> | null;
+}
+
+export interface ConciergeMessageRecord {
+  id: string;
+  request_id: string;
+  sender_role: 'client' | 'admin' | 'agent' | 'system';
+  sender_id?: string | null;
+  sender_name: string;
+  message: string;
+  created_at: string;
+}
+
+export interface ConciergeHistoryRecord {
+  id: string;
+  request_id: string;
+  event_type: string;
+  label: string;
+  details?: string | null;
+  actor_role?: string;
+  actor_name?: string | null;
+  created_at: string;
+}
+
+export interface ConciergeTeamMember {
+  id: string;
+  name: string;
+  role: 'admin' | 'agent' | string;
+  email?: string;
+  phone?: string;
+}
+
 /**
  * Table : concierge_requests
  * Représente les demandes de conciergerie immobilière soumises par les clients
@@ -887,6 +950,7 @@ export type ConciergeRequestStatus =
 export interface ConciergeRequest {
   id: string;
   user_id?: string | null;
+  service_type?: string;
   project_type: string;
   property_type: string;
   commune: string;
@@ -903,16 +967,27 @@ export interface ConciergeRequest {
   full_name: string;
   phone: string;
   whatsapp?: string | null;
-  email: string;
+  email?: string;
   status: ConciergeRequestStatus;
   assigned_agent_id?: string | null;
+  assigned_by?: string | null;
+  assigned_at?: string | null;
   created_at: string;
   updated_at: string;
 
-  // Correspondance automatique avec les annonces de propriétés
+  // Correspondance automatique avec les annonces de propriétés & suivi client
   matched_property_ids?: string[];
   matched_count?: number;
   top_match_score?: number;
+  proposals?: ConciergeProposalRecord[];
+  messages?: ConciergeMessageRecord[];
+  history?: ConciergeHistoryRecord[];
+  proposals_summary?: {
+    total: number;
+    pending: number;
+    accepted: number;
+    rejected: number;
+  };
 
   // Propriétés de compatibilité et d'enrichissement pour l'interface UI
   reference?: string;
@@ -943,7 +1018,7 @@ export interface ConciergeRequest {
     nomComplet: string;
     telephone: string;
     whatsapp?: string;
-    email: string;
+    email?: string;
     message?: string;
   };
   createdAt?: string;
@@ -1179,6 +1254,51 @@ export interface NeighborhoodProfile {
   advisorTip: string;
   neighborSlugs: string[];
   stats: NeighborhoodStats;
+}
+
+export interface AdminConnectedDeviceItem {
+  id: string;
+  label: string;
+  deviceType: 'mobile' | 'tablet' | 'desktop';
+  browser: string;
+  os: string;
+  lastActiveAt: string;
+  createdAt: string;
+  expiresAt: string;
+  isOnline: boolean;
+}
+
+export interface AdminConnectedUserSession {
+  userId: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  role: string;
+  avatar: string;
+  agencyName: string | null;
+  status: 'online' | 'active';
+  lastActiveAt: string;
+  deviceCount: number;
+  primaryDevice: {
+    label: string;
+    deviceType: 'mobile' | 'tablet' | 'desktop';
+    browser: string;
+    os: string;
+  };
+  devices: AdminConnectedDeviceItem[];
+}
+
+export interface AdminConnectedSessionsSummary {
+  connectedUsersCount: number;
+  onlineNowCount: number;
+  activeSessionsCount: number;
+  generatedAt: string;
+}
+
+export interface AdminConnectedSessionsResponse {
+  success: boolean;
+  summary: AdminConnectedSessionsSummary;
+  connectedUsers: AdminConnectedUserSession[];
 }
 
 // Export des types Kinimmo Trust

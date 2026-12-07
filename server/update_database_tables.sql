@@ -521,4 +521,62 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 ALTER TABLE `agencies` MODIFY COLUMN `email` VARCHAR(255) DEFAULT NULL;
 
+-- 12. Conciergerie (P2) : Suivi, Propositions de biens, Messages & Historique
+SET @sql = (SELECT IF(COUNT(*) = 0, 'ALTER TABLE `concierge_requests` ADD COLUMN `service_type` VARCHAR(120) DEFAULT NULL', 'SELECT 1') FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'concierge_requests' AND COLUMN_NAME = 'service_type');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql = (SELECT IF(COUNT(*) = 0, 'ALTER TABLE `concierge_requests` ADD COLUMN `assigned_by` VARCHAR(64) DEFAULT NULL', 'SELECT 1') FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'concierge_requests' AND COLUMN_NAME = 'assigned_by');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @sql = (SELECT IF(COUNT(*) = 0, 'ALTER TABLE `concierge_requests` ADD COLUMN `assigned_at` TIMESTAMP NULL DEFAULT NULL', 'SELECT 1') FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'concierge_requests' AND COLUMN_NAME = 'assigned_at');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+ALTER TABLE `concierge_requests` MODIFY COLUMN `email` VARCHAR(255) DEFAULT NULL;
+ALTER TABLE `concierge_requests` MODIFY COLUMN `status` VARCHAR(50) NOT NULL DEFAULT 'nouvelle';
+
+CREATE TABLE IF NOT EXISTS `concierge_proposals` (
+  `id` VARCHAR(64) NOT NULL,
+  `request_id` VARCHAR(64) NOT NULL,
+  `property_id` VARCHAR(64) NOT NULL,
+  `match_score` INT NOT NULL DEFAULT 0,
+  `match_reasons` LONGTEXT DEFAULT NULL,
+  `proposed_by` VARCHAR(64) DEFAULT NULL,
+  `proposed_by_name` VARCHAR(255) DEFAULT NULL,
+  `team_note` TEXT DEFAULT NULL,
+  `client_status` VARCHAR(30) NOT NULL DEFAULT 'pending',
+  `client_comment` TEXT DEFAULT NULL,
+  `responded_at` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `unique_req_prop` (`request_id`, `property_id`),
+  INDEX `idx_proposals_request` (`request_id`),
+  INDEX `idx_proposals_property` (`property_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `concierge_messages` (
+  `id` VARCHAR(64) NOT NULL,
+  `request_id` VARCHAR(64) NOT NULL,
+  `sender_role` VARCHAR(30) NOT NULL DEFAULT 'client',
+  `sender_id` VARCHAR(64) DEFAULT NULL,
+  `sender_name` VARCHAR(255) NOT NULL,
+  `message` TEXT NOT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `idx_concierge_msg_request` (`request_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `concierge_history` (
+  `id` VARCHAR(64) NOT NULL,
+  `request_id` VARCHAR(64) NOT NULL,
+  `event_type` VARCHAR(60) NOT NULL,
+  `label` VARCHAR(255) NOT NULL,
+  `details` TEXT DEFAULT NULL,
+  `actor_role` VARCHAR(30) DEFAULT 'system',
+  `actor_name` VARCHAR(255) DEFAULT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `idx_concierge_hist_request` (`request_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

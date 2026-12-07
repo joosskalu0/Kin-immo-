@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import {
   Home,
   Search,
@@ -33,8 +34,8 @@ export const Header: React.FC<HeaderProps> = ({
   isProMode = false,
   onNavigatePath,
 }) => {
+  const { status: authStatus, user: authUser } = useAuth();
   const {
-    user,
     wishlist,
     inAppBillingNotifications,
     inAppAlertNotifications,
@@ -43,6 +44,7 @@ export const Header: React.FC<HeaderProps> = ({
     setFilters,
   } = useApp();
 
+  const user = authUser;
   const [desktopQuery, setDesktopQuery] = useState(filters.searchQuery || '');
 
   useEffect(() => {
@@ -53,7 +55,7 @@ export const Header: React.FC<HeaderProps> = ({
     inAppBillingNotifications.filter((n) => !n.isRead).length +
     inAppAlertNotifications.filter((n) => !n.isRead).length;
 
-  const isProUser = user && (user.role === 'agent' || user.role === 'agency');
+  const isProUser = authStatus === 'authenticated' && user && (user.role === 'agent' || user.role === 'agency');
   const showProBottomBar = Boolean(isProUser && isProMode);
 
   const pendingLeadsCount = isProUser
@@ -255,16 +257,25 @@ export const Header: React.FC<HeaderProps> = ({
 
             <button
               type="button"
-              onClick={() => onNavigatePath(user ? '/publier' : '/connexion')}
+              onClick={() => onNavigatePath('/publier')}
               className="h-10 px-4 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
               <span>Publier</span>
             </button>
 
-            {user ? (
+            {authStatus === 'loading' ? (
+              <div
+                data-testid="header-auth-skeleton"
+                role="status"
+                aria-busy="true"
+                aria-label="Vérification de la session"
+                className="h-10 w-[116px] rounded-xl bg-slate-100 border border-slate-200 animate-pulse shrink-0"
+              />
+            ) : authStatus === 'authenticated' && user ? (
               <button
                 type="button"
+                data-testid="header-profile-button"
                 onClick={() => onNavigatePath('/compte')}
                 className={`h-10 pl-1.5 pr-3 rounded-xl border flex items-center gap-2 text-xs font-bold transition-colors cursor-pointer ${
                   currentTab === 'account' || currentTab === 'security'
@@ -285,6 +296,7 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <button
                 type="button"
+                data-testid="header-login-button"
                 onClick={() => onNavigatePath('/connexion')}
                 className="h-10 px-3.5 rounded-xl bg-[#1D4ED8] hover:bg-[#0B3EA8] text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
               >
@@ -366,9 +378,9 @@ export const Header: React.FC<HeaderProps> = ({
             },
             {
               id: 'account',
-              label: 'Compte',
+              label: authStatus === 'authenticated' && user ? 'Compte' : authStatus === 'loading' ? 'Compte' : 'Connexion',
               icon: UserIcon,
-              path: user ? '/compte' : '/connexion',
+              path: authStatus === 'unauthenticated' ? '/connexion' : '/compte',
             },
           ].map((item) => {
             const Icon = item.icon;

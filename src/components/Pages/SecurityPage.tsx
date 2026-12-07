@@ -73,6 +73,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({ onNavigatePath }) =>
       if (res.success && Array.isArray(res.sessions)) {
         setSessions(res.sessions);
       }
+    } catch {
+      // Erreur 401 gérée centralement par apiClient / AuthProvider
     } finally {
       setSessionsLoading(false);
     }

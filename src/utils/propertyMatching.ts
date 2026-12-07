@@ -1,62 +1,116 @@
-import { Property, ConciergeRequest, PropertyType } from '../types/index';
+import { Property, ConciergeRequest } from '../types/index';
 
 export interface MatchScoreBreakdown {
-  locationScore: number;     // max 30
-  typeScore: number;         // max 20
-  budgetScore: number;       // max 25
-  bedroomsScore: number;     // max 15
-  bathroomsScore: number;    // max 10
+  locationScore: number;     // max 35
+  typeScore: number;         // max 25 (type + intention + mots-clés description)
+  budgetScore: number;       // max 30
+  bedroomsScore: number;     // max 6
+  bathroomsScore: number;    // max 4 (qualité & fraîcheur / équipements)
   totalScore: number;        // max 100
-  reasons: string[];         // Explications détaillées des points attribués
-  isAvailable: boolean;      // Disponibilité
-  isPublished: boolean;      // Statut de publication
+  reasons: string[];
+  isAvailable: boolean;
+  isPublished: boolean;
 }
 
 export interface PropertyMatchResult {
   property: Property;
-  score: number;             // 0 à 100
+  score: number;
   breakdown: MatchScoreBreakdown;
 }
 
-/**
- * Normalisation de chaîne pour comparaisons tolérantes (casse, accents, espaces)
- */
 function normalizeStr(val?: string | null): string {
   if (!val) return '';
-  return val
+  return String(val)
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
 }
 
-/**
- * Mappage des équivalences de types de propriétés Kinshasa / Kinimmo
- */
 const TYPE_EQUIVALENCES: Record<string, string[]> = {
-  appartement: ['apartment', 'penthouse', 'appartement'],
-  apartment: ['apartment', 'penthouse', 'appartement'],
+  appartement: ['apartment', 'penthouse', 'appartement', 'studio'],
+  apartment: ['apartment', 'penthouse', 'appartement', 'studio'],
   penthouse: ['penthouse', 'apartment', 'appartement'],
+  studio: ['apartment', 'appartement', 'studio'],
   villa: ['villa', 'house', 'maison'],
   maison: ['house', 'villa', 'maison'],
   house: ['house', 'villa', 'maison'],
-  terrain: ['land', 'terrain'],
-  land: ['land', 'terrain'],
+  terrain: ['land', 'terrain', 'parcelle'],
+  land: ['land', 'terrain', 'parcelle'],
   bureau: ['office', 'commercial', 'bureau'],
   office: ['office', 'commercial', 'bureau'],
   'local commercial': ['commercial', 'office', 'local commercial'],
-  commercial: ['commercial', 'office', 'local commercial']
+  commercial: ['commercial', 'office', 'local commercial'],
 };
 
+const NEARBY_COMMUNES: Record<string, string[]> = {
+  gombe: ['lingwala', 'barumbu', 'kintambo', 'ngaliema'],
+  ngaliema: ['kintambo', 'gombe', 'mont-ngafula', 'bandalungwa'],
+  limete: ['kalamu', 'matete', 'barumbu', 'masina', 'ndjili'],
+  kintambo: ['ngaliema', 'gombe', 'bandalungwa'],
+  'mont-ngafula': ['ngaliema', 'lemba', 'selembao'],
+  bandalungwa: ['kintambo', 'ngaliema', 'kasa-vubu', 'lingwala'],
+  lemba: ['limete', 'matete', 'mont-ngafula', 'kisenso'],
+};
+
+const FEATURE_KEYWORDS = [
+  'piscine',
+  'meuble',
+  'jardin',
+  'parking',
+  'garage',
+  'generateur',
+  'groupe',
+  'securite',
+  'gardien',
+  'climatisation',
+  'forage',
+  'fleuve',
+  'terrasse',
+  'titre',
+  'certificat',
+];
+
+function extractSignalsFromDescription(description: string) {
+  const norm = normalizeStr(description);
+  let inferredIntent: 'for-rent' | 'for-sale' | null = null;
+  if (/\b(louer|location|loyer|mensuel|par mois|bail)\b/.test(norm)) {
+    inferredIntent = 'for-rent';
+  } else if (/\b(acheter|achat|vente|vendre|acquerir)\b/.test(norm)) {
+    inferredIntent = 'for-sale';
+  }
+
+  let inferredType: string | null = null;
+  if (/\bvilla\b/.test(norm)) inferredType = 'villa';
+  else if (/\b(appartement|appart|studio|penthouse)\b/.test(norm)) inferredType = 'apartment';
+  else if (/\bmaison\b/.test(norm)) inferredType = 'house';
+  else if (/\b(terrain|parcelle|concession)\b/.test(norm)) inferredType = 'land';
+  else if (/\bbureau\b/.test(norm)) inferredType = 'office';
+  else if (/\b(local|commercial|magasin|boutique|entrepot)\b/.test(norm)) inferredType = 'commercial';
+
+  let inferredBedrooms: number | null = null;
+  const chMatch = norm.match(/(\d+)\s*(?:chambre|chambres|ch\b|pieces)/);
+  if (chMatch) {
+    const n = parseInt(chMatch[1], 10);
+    if (!Number.isNaN(n) && n > 0 && n <= 20) inferredBedrooms = n;
+  }
+
+  const keywords = FEATURE_KEYWORDS.filter((kw) => norm.includes(kw));
+
+  return { inferredIntent, inferredType, inferredBedrooms, keywords, norm };
+}
+
+function resolveRequestIntent(request: Partial<ConciergeRequest>, descSignals: ReturnType<typeof extractSignalsFromDescription>) {
+  const rawProject = normalizeStr(request.project_type || request.projet);
+  if (rawProject === 'rent' || rawProject === 'louer' || rawProject.includes('location')) return 'for-rent';
+  if (rawProject === 'sale' || rawProject === 'acheter' || rawProject.includes('achat') || rawProject.includes('terrain')) {
+    return 'for-sale';
+  }
+  return descSignals.inferredIntent;
+}
+
 /**
- * Calcule le score de correspondance d'une propriété par rapport à une demande client (0 à 100 points)
- * 
- * Règles officielles de score :
- * - Correspondance localisation : +30
- * - Correspondance type : +20
- * - Budget compatible : +25
- * - Chambres : +15
- * - Salles de bain : +10
+ * Calcule le score de correspondance d'un bien pour une demande de conciergerie (0 à 100 points)
  */
 export function calculatePropertyMatch(
   request: Partial<ConciergeRequest>,
@@ -65,12 +119,12 @@ export function calculatePropertyMatch(
 ): MatchScoreBreakdown {
   const reasons: string[] = [];
 
-  // 1. Disponibilité et Statut de publication
-  // Une propriété n'est disponible que si elle n'est pas vendue/archivée et si elle est publiée
-  const isPublished = property.published !== false;
+  const isPublished =
+    property.published !== false &&
+    property.isSuspended !== true &&
+    property.softHiddenByPlan !== true;
   const isAvailable = property.status !== 'sold';
 
-  // Si non publiée ou vendue, elle ne peut pas être proposée
   if (!isPublished || !isAvailable) {
     return {
       locationScore: 0,
@@ -79,217 +133,189 @@ export function calculatePropertyMatch(
       bedroomsScore: 0,
       bathroomsScore: 0,
       totalScore: 0,
-      reasons: [
-        !isPublished ? 'Annonce non publiée' : 'Bien indisponible ou déjà vendu'
-      ],
+      reasons: [!isPublished ? 'Annonce non publiée ou suspendue' : 'Bien déjà vendu / indisponible'],
       isAvailable,
-      isPublished
+      isPublished,
     };
   }
 
-  // -------------------------------------------------------------
-  // CRITÈRE 1 : Correspondance Localisation (+30 points)
-  // -------------------------------------------------------------
+  const descText = `${request.description || ''} ${request.notes || ''} ${request.client?.message || ''}`;
+  const descSignals = extractSignalsFromDescription(descText);
+  const reqIntent = resolveRequestIntent(request, descSignals);
+  const propIntent = property.status === 'for-rent' ? 'for-rent' : property.status === 'for-sale' ? 'for-sale' : null;
+
+  // 1. Localisation (max 35 pts)
   let locationScore = 0;
   const reqCommune = normalizeStr(request.commune || request.localisation?.commune);
   const reqQuartier = normalizeStr(request.quartier || request.localisation?.quartier);
-
   const propCommune = normalizeStr(property.commune);
   const propQuartier = normalizeStr(property.quartier);
   const propAddress = normalizeStr(property.address);
   const propRef = normalizeStr(property.referencePoint);
 
-  if (reqCommune) {
-    const isCommuneExact = propCommune.includes(reqCommune) || reqCommune.includes(propCommune);
-    const isCommuneInAddress = propAddress.includes(reqCommune) || propRef.includes(reqCommune);
+  if (reqCommune && !reqCommune.includes('autre')) {
+    const isCommuneExact =
+      propCommune === reqCommune ||
+      (propCommune && reqCommune && (propCommune.includes(reqCommune) || reqCommune.includes(propCommune))) ||
+      propAddress.includes(reqCommune);
 
-    if (isCommuneExact || isCommuneInAddress) {
-      if (reqQuartier) {
-        const isQuartierMatch =
-          (propQuartier && (propQuartier.includes(reqQuartier) || reqQuartier.includes(propQuartier))) ||
-          propAddress.includes(reqQuartier) ||
-          propRef.includes(reqQuartier);
+    if (isCommuneExact) {
+      locationScore = 30;
+      const quartierMatch =
+        (reqQuartier &&
+          ((propQuartier && (propQuartier.includes(reqQuartier) || reqQuartier.includes(propQuartier))) ||
+            propAddress.includes(reqQuartier) ||
+            propRef.includes(reqQuartier))) ||
+        (propQuartier && descSignals.norm.includes(propQuartier));
 
-        if (isQuartierMatch) {
-          locationScore = 30;
-          reasons.push(`Commune (${property.commune}) et Quartier (${property.quartier || reqQuartier}) parfaitement alignés (+30)`);
-        } else {
-          locationScore = 24;
-          reasons.push(`Commune exacte (${property.commune}) (+24)`);
-        }
+      if (quartierMatch) {
+        locationScore = 35;
+        reasons.push(`Commune (${property.commune}) et secteur (${property.quartier || reqQuartier}) alignés (+35)`);
       } else {
-        // Pas de quartier spécifié par le client -> La commune correspond à 100%
-        locationScore = 30;
-        reasons.push(`Commune conforme (${property.commune}) (+30)`);
+        reasons.push(`Commune exacte : ${property.commune} (+30)`);
       }
-    } else if (reqQuartier && (propAddress.includes(reqQuartier) || propRef.includes(reqQuartier))) {
-      locationScore = 15;
-      reasons.push(`Quartier ou repère proche (${reqQuartier}) (+15)`);
-    }
-  }
-
-  // -------------------------------------------------------------
-  // CRITÈRE 2 : Correspondance Type (+20 points)
-  // -------------------------------------------------------------
-  let typeScore = 0;
-  const rawReqType = normalizeStr(request.property_type || request.typeBien);
-  const propType = normalizeStr(property.type);
-
-  if (!rawReqType || rawReqType === 'autre') {
-    typeScore = 10;
-    reasons.push('Type de bien flexible (+10)');
-  } else {
-    const equivalents = TYPE_EQUIVALENCES[rawReqType] || [rawReqType];
-    const isTypeMatch = equivalents.some(
-      (eq) => propType === eq || propType.includes(eq) || eq.includes(propType)
-    );
-
-    if (isTypeMatch) {
-      typeScore = 20;
-      reasons.push(`Type de bien conforme (${property.type}) (+20)`);
     } else {
-      // Tolérances connexes (ex: villa vs penthouse haut de standing)
-      if (
-        (rawReqType.includes('villa') && propType.includes('house')) ||
-        (rawReqType.includes('appartement') && propType.includes('penthouse'))
-      ) {
-        typeScore = 18;
-        reasons.push(`Type de bien très proche (${property.type}) (+18)`);
+      const neighbors = NEARBY_COMMUNES[reqCommune] || [];
+      if (neighbors.includes(propCommune)) {
+        locationScore = 16;
+        reasons.push(`Commune voisine de ${request.commune} : ${property.commune} (+16)`);
+      } else if (reqQuartier && (propAddress.includes(reqQuartier) || propRef.includes(reqQuartier))) {
+        locationScore = 16;
+        reasons.push(`Proche du secteur recherché (${reqQuartier}) (+16)`);
       }
     }
+  } else {
+    locationScore = 18;
+    reasons.push(`Localisation ouverte (${property.commune}) (+18)`);
   }
 
-  // -------------------------------------------------------------
-  // CRITÈRE 3 : Budget compatible (+25 points)
-  // -------------------------------------------------------------
+  // 2. Budget compatible avec conversion USD/CDF (max 30 pts)
   let budgetScore = 0;
   const rawBudgetMax = Number(request.budget_max || request.budget?.max || 0);
   const rawBudgetMin = Number(request.budget_min ?? request.budget?.min ?? 0);
-  const reqCurrency = (request.currency || request.budget?.devise || 'USD').toUpperCase();
-  const propCurrency = (property.currency || 'USD').toUpperCase();
+  const reqCurrency = String(request.currency || request.budget?.devise || 'USD').toUpperCase();
+  const propCurrency = String(property.currency || 'USD').toUpperCase();
   const propPrice = Number(property.price) || 0;
 
-  // Convertir le prix du bien dans la devise de la demande
-  let normalizedPropertyPrice = propPrice;
+  let normalizedPrice = propPrice;
   if (reqCurrency === 'CDF' && propCurrency === 'USD') {
-    normalizedPropertyPrice = propPrice * exchangeRate;
+    normalizedPrice = propPrice * exchangeRate;
   } else if (reqCurrency === 'USD' && propCurrency === 'CDF') {
-    normalizedPropertyPrice = propPrice / exchangeRate;
+    normalizedPrice = propPrice / exchangeRate;
   }
 
   if (rawBudgetMax <= 0) {
-    budgetScore = 25;
-    reasons.push('Budget non restreint (+25)');
-  } else {
-    // Si le prix de la propriété est inférieur ou égal au budget maximum
-    if (normalizedPropertyPrice <= rawBudgetMax) {
-      if (rawBudgetMin > 0) {
-        if (normalizedPropertyPrice >= rawBudgetMin) {
-          budgetScore = 25;
-          reasons.push(
-            `Prix (${propPrice.toLocaleString()} ${propCurrency}) dans la fourchette client (+25)`
-          );
-        } else if (normalizedPropertyPrice >= rawBudgetMin * 0.75) {
-          budgetScore = 22;
-          reasons.push(
-            `Prix (${propPrice.toLocaleString()} ${propCurrency}) très avantageux (+22)`
-          );
-        } else {
-          budgetScore = 18;
-          reasons.push(
-            `Prix inférieur au budget minimum estimé (+18)`
-          );
-        }
+    budgetScore = 20;
+    reasons.push('Budget ouvert (+20)');
+  } else if (normalizedPrice > 0) {
+    if (normalizedPrice <= rawBudgetMax) {
+      if (rawBudgetMin > 0 && normalizedPrice < rawBudgetMin * 0.65) {
+        budgetScore = 20;
+        reasons.push(`Prix très inférieur au seuil (${propPrice.toLocaleString()} ${propCurrency}) (+20)`);
       } else {
-        budgetScore = 25;
-        reasons.push(
-          `Prix (${propPrice.toLocaleString()} ${propCurrency}) respecte le plafond de ${rawBudgetMax.toLocaleString()} ${reqCurrency} (+25)`
-        );
+        budgetScore = 30;
+        reasons.push(`Dans votre budget (${propPrice.toLocaleString()} ${propCurrency}) (+30)`);
       }
-    } else if (normalizedPropertyPrice <= rawBudgetMax * 1.1) {
-      // Tolérance de 10% (négociable sur le marché de Kinshasa)
-      budgetScore = 14;
-      reasons.push(
-        `Prix légèrement supérieur (+10% max) négociable (+14)`
-      );
+    } else if (normalizedPrice <= rawBudgetMax * 1.15) {
+      budgetScore = 18;
+      reasons.push(`Légèrement au-dessus (+15 % max, négociable) (+18)`);
+    } else if (normalizedPrice <= rawBudgetMax * 1.3) {
+      budgetScore = 8;
+      reasons.push(`Proche du plafond budgétaire (+8)`);
     }
   }
 
-  // -------------------------------------------------------------
-  // CRITÈRE 4 : Chambres (+15 points)
-  // -------------------------------------------------------------
-  let bedroomsScore = 0;
-  const reqBedrooms = request.bedrooms ?? request.caracteristiques?.chambres ?? null;
-  const propBedrooms = property.bedrooms || 0;
+  // 3. Type de bien + Intention (location/vente) + Mots-clés description (max 25 pts)
+  let typeScore = 0;
+  const rawReqType = normalizeStr(request.property_type || request.typeBien);
+  const effectiveReqType = rawReqType && rawReqType !== 'autre' ? rawReqType : descSignals.inferredType || '';
+  const propType = normalizeStr(property.type);
 
-  // Si la demande ne précise pas de chambres (ou terrain / bureau / local commercial)
-  const isNonResidential = ['land', 'terrain', 'office', 'bureau', 'commercial', 'local commercial'].some(
-    (t) => rawReqType.includes(t) || propType.includes(t)
+  if (!effectiveReqType) {
+    typeScore += 10;
+    reasons.push(`Type disponible : ${property.type} (+10)`);
+  } else {
+    const equivalents = TYPE_EQUIVALENCES[effectiveReqType] || [effectiveReqType];
+    const isExactType = equivalents.some((eq) => propType === eq || propType.includes(eq) || eq.includes(propType));
+    if (isExactType) {
+      typeScore += 15;
+      reasons.push(`Type conforme : ${property.type} (+15)`);
+    } else if (
+      (effectiveReqType.includes('villa') && propType.includes('house')) ||
+      (effectiveReqType.includes('appart') && propType.includes('penthouse'))
+    ) {
+      typeScore += 12;
+      reasons.push(`Type proche : ${property.type} (+12)`);
+    }
+  }
+
+  let intentConflict = false;
+  if (reqIntent && propIntent) {
+    if (reqIntent === propIntent) {
+      typeScore += 5;
+      reasons.push(reqIntent === 'for-rent' ? 'Offre en location (+5)' : 'Offre en vente (+5)');
+    } else {
+      intentConflict = true;
+    }
+  } else {
+    typeScore += 3;
+  }
+
+  const propFullText = normalizeStr(
+    `${property.title || ''} ${property.description || ''} ${(property.amenities || []).join(' ')}`
+  );
+  const matchedKeywords = descSignals.keywords.filter((kw) => propFullText.includes(kw));
+  if (matchedKeywords.length > 0) {
+    const kwPoints = Math.min(5, matchedKeywords.length * 2 + 1);
+    typeScore += kwPoints;
+    reasons.push(`Critères trouvés : ${matchedKeywords.slice(0, 3).join(', ')} (+${kwPoints})`);
+  }
+
+  // 4. Chambres & Qualité d'annonce (max 10 pts : 6 + 4)
+  let bedroomsScore = 0;
+  const reqBedrooms = request.bedrooms ?? request.caracteristiques?.chambres ?? descSignals.inferredBedrooms ?? null;
+  const propBedrooms = Number(property.bedrooms || 0);
+  const isNonResidential = ['land', 'terrain', 'office', 'bureau', 'commercial'].some(
+    (t) => effectiveReqType.includes(t) || propType.includes(t)
   );
 
   if (reqBedrooms === null || reqBedrooms === undefined || reqBedrooms <= 0 || isNonResidential) {
-    bedroomsScore = 15;
-    reasons.push('Critère chambres non restrictif / adapté (+15)');
-  } else {
-    if (propBedrooms === reqBedrooms) {
-      bedroomsScore = 15;
-      reasons.push(`Nombre de chambres exact (${propBedrooms} ch.) (+15)`);
-    } else if (propBedrooms > reqBedrooms) {
-      bedroomsScore = 13;
-      reasons.push(`Espace supplémentaire (${propBedrooms} ch. au lieu de ${reqBedrooms}) (+13)`);
-    } else if (propBedrooms === reqBedrooms - 1) {
-      bedroomsScore = 7;
-      reasons.push(`1 chambre en moins (${propBedrooms} au lieu de ${reqBedrooms}) (+7)`);
-    }
+    bedroomsScore = 6;
+  } else if (propBedrooms >= reqBedrooms) {
+    bedroomsScore = 6;
+    reasons.push(`${propBedrooms} chambre${propBedrooms > 1 ? 's' : ''} (+6)`);
+  } else if (propBedrooms === reqBedrooms - 1) {
+    bedroomsScore = 3;
+    reasons.push(`${propBedrooms} ch. (1 de moins que demandé) (+3)`);
   }
 
-  // -------------------------------------------------------------
-  // CRITÈRE 5 : Salles de bain (+10 points)
-  // -------------------------------------------------------------
-  let bathroomsScore = 0;
-  const reqBathrooms = request.bathrooms ?? request.caracteristiques?.sallesDeBain ?? null;
-  const propBathrooms = property.bathrooms || 0;
+  let qualityScore = 0;
+  if (Array.isArray(property.images) && property.images.length > 0) qualityScore += 2;
+  if (property.featured || (property.viewsCount || 0) > 0) qualityScore += 2;
 
-  if (reqBathrooms === null || reqBathrooms === undefined || reqBathrooms <= 0 || isNonResidential) {
-    bathroomsScore = 10;
-    reasons.push('Critère salles de bain flexible (+10)');
-  } else {
-    if (propBathrooms === reqBathrooms) {
-      bathroomsScore = 10;
-      reasons.push(`Nombre de salles de bain exact (${propBathrooms} sdb) (+10)`);
-    } else if (propBathrooms > reqBathrooms) {
-      bathroomsScore = 10;
-      reasons.push(`Salles d'eau généreuses (${propBathrooms} sdb) (+10)`);
-    } else if (propBathrooms === reqBathrooms - 1) {
-      bathroomsScore = 5;
-      reasons.push(`1 salle de bain en moins (${propBathrooms} au lieu de ${reqBathrooms}) (+5)`);
-    }
+  let rawTotal = locationScore + typeScore + budgetScore + bedroomsScore + qualityScore;
+  if (intentConflict) {
+    rawTotal = Math.max(0, rawTotal - 35);
+    reasons.push('Type de transaction différent (vente vs location)');
   }
 
-  // -------------------------------------------------------------
-  // TOTAL DU SCORE (MAXIMUM 100 POINTS)
-  // -------------------------------------------------------------
-  const totalScore = Math.min(
-    100,
-    Math.round(locationScore + typeScore + budgetScore + bedroomsScore + bathroomsScore)
-  );
+  const totalScore = Math.min(100, Math.round(rawTotal));
 
   return {
     locationScore,
     typeScore,
     budgetScore,
     bedroomsScore,
-    bathroomsScore,
+    bathroomsScore: qualityScore,
     totalScore,
     reasons,
     isAvailable,
-    isPublished
+    isPublished,
   };
 }
 
 /**
  * Recherche et ordonne les biens correspondants aux critères d'une demande
- * Présente les biens les plus pertinents en premier (tri décroissant par score).
  */
 export function findMatchingProperties(
   request: Partial<ConciergeRequest>,
@@ -300,7 +326,7 @@ export function findMatchingProperties(
     exchangeRate?: number;
   } = {}
 ): PropertyMatchResult[] {
-  const { minScore = 20, limit = 20, exchangeRate = 2800 } = options;
+  const { minScore = 25, limit = 20, exchangeRate = 2800 } = options;
 
   const safeProperties = Array.isArray(properties) ? properties : [];
   const results: PropertyMatchResult[] = [];
@@ -309,25 +335,18 @@ export function findMatchingProperties(
     if (!property || typeof property !== 'object') continue;
     const breakdown = calculatePropertyMatch(request, property, exchangeRate);
 
-    // Filtrer par le score minimum requis et la disponibilité
     if (breakdown.totalScore >= minScore && breakdown.isAvailable && breakdown.isPublished) {
       results.push({
         property,
         score: breakdown.totalScore,
-        breakdown
+        breakdown,
       });
     }
   }
 
-  // Trier par score décroissant (les biens les plus pertinents en premier)
   results.sort((a, b) => {
-    if (b.score !== a.score) {
-      return b.score - a.score;
-    }
-    // Critères secondaires : en vedette puis vues
-    if (b.property.featured !== a.property.featured) {
-      return b.property.featured ? 1 : -1;
-    }
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.property.featured !== a.property.featured) return b.property.featured ? 1 : -1;
     return (b.property.viewsCount || 0) - (a.property.viewsCount || 0);
   });
 

@@ -1,7 +1,20 @@
-import { ConciergeRequest, ConciergerieRequest, ConciergeRequestStatus, PropertyVisitRecord } from '../types';
-import { validateConciergerieRequest } from '../utils/conciergerieValidation';
-import { findMatchingProperties, PropertyMatchResult } from '../utils/propertyMatching';
-import { initialProperties } from '../data/mockData';
+import {
+  ConciergeHistoryRecord,
+  ConciergeMessageRecord,
+  ConciergeProposalClientStatus,
+  ConciergeProposalRecord,
+  ConciergeRequest,
+  ConciergeRequestStatus,
+  ConciergeTeamMember,
+  ConciergerieRequest,
+  PropertyVisitRecord,
+} from '../types';
+import {
+  normalizeConciergeStatusP2,
+  normalizeServiceLabel,
+  validateConciergerieRequest,
+} from '../utils/conciergerieValidation';
+import { PropertyMatchResult } from '../utils/propertyMatching';
 import { secureFetch } from './secureFetch';
 
 export interface SubmitConciergerieResponse {
@@ -9,13 +22,20 @@ export interface SubmitConciergerieResponse {
   message?: string;
   reference?: string;
   data?: ConciergerieRequest;
-  matched_properties?: PropertyMatchResult[];
   errors?: Record<string, string>;
   error?: string;
 }
 
-const LOCAL_STORAGE_KEY = 'kinimmo_client_conciergerie_requests';
-const LOCAL_STORAGE_VISITS_KEY = 'kinimmo_client_property_visits';
+export interface ConciergeDossierDetails {
+  proposals: ConciergeProposalRecord[];
+  messages: ConciergeMessageRecord[];
+  history: ConciergeHistoryRecord[];
+}
+
+export interface ConciergeMatchCandidate extends PropertyMatchResult {
+  alreadyProposed?: boolean;
+  proposalStatus?: ConciergeProposalClientStatus | null;
+}
 
 function parseStringArray(val: any): string[] {
   if (Array.isArray(val)) {
@@ -40,25 +60,62 @@ function parseStringArray(val: any): string[] {
   return [];
 }
 
-function normalizeStatus(rawStatus?: string): ConciergeRequestStatus {
-  if (!rawStatus) return 'new';
-  const s = String(rawStatus).trim().toLowerCase();
-  if (s === 'nouveau') return 'new';
-  if (s === 'en_cours') return 'searching';
-  if (s === 'traite') return 'completed';
-  if (s === 'archive') return 'cancelled';
-  if (
-    ['new', 'searching', 'properties_found', 'visit_scheduled', 'negotiation', 'completed', 'cancelled'].includes(s)
-  ) {
-    return s as ConciergeRequestStatus;
-  }
-  return 'new';
+function normalizeProposal(raw: any): ConciergeProposalRecord {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    id: String(src.id || ''),
+    request_id: String(src.request_id || ''),
+    property_id: String(src.property_id || ''),
+    match_score: Number(src.match_score || 0),
+    match_reasons: parseStringArray(src.match_reasons),
+    proposed_by: src.proposed_by ?? null,
+    proposed_by_name: src.proposed_by_name ?? null,
+    team_note: src.team_note ?? null,
+    client_status:
+      src.client_status === 'accepted' || src.client_status === 'rejected'
+        ? src.client_status
+        : 'pending',
+    client_comment: src.client_comment ?? null,
+    responded_at: src.responded_at ?? null,
+    created_at: String(src.created_at || new Date().toISOString()),
+    updated_at: src.updated_at,
+    property: src.property || null,
+  };
+}
+
+function normalizeMessage(raw: any): ConciergeMessageRecord {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const role =
+    src.sender_role === 'admin' || src.sender_role === 'agent' || src.sender_role === 'system'
+      ? src.sender_role
+      : 'client';
+  return {
+    id: String(src.id || ''),
+    request_id: String(src.request_id || ''),
+    sender_role: role,
+    sender_id: src.sender_id ?? null,
+    sender_name: String(src.sender_name || (role === 'client' ? 'Client' : 'Conseiller Kinimmo')),
+    message: String(src.message || ''),
+    created_at: String(src.created_at || new Date().toISOString()),
+  };
+}
+
+function normalizeHistory(raw: any): ConciergeHistoryRecord {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    id: String(src.id || ''),
+    request_id: String(src.request_id || ''),
+    event_type: String(src.event_type || 'update'),
+    label: String(src.label || ''),
+    details: src.details ?? null,
+    actor_role: src.actor_role ?? 'system',
+    actor_name: src.actor_name ?? null,
+    created_at: String(src.created_at || new Date().toISOString()),
+  };
 }
 
 /**
- * Normalise une demande de conciergerie (format SQL plat Hostinger ou format imbriqué Aperçu)
- * afin que tous les composants React (page publique, confirmation, matching, Admin/Agent VIP)
- * disposent toujours d'une structure complète et sûre.
+ * Normalise une demande de conciergerie (MySQL ou Express Dev) pour l'UI P2
  */
 export function normalizeConciergeRequestRecord(raw: any): ConciergerieRequest {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -68,7 +125,7 @@ export function normalizeConciergeRequestRecord(raw: any): ConciergerieRequest {
   const caracObj = src.caracteristiques && typeof src.caracteristiques === 'object' ? src.caracteristiques : {};
 
   const nowIso = new Date().toISOString();
-  const id = String(src.id || `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`);
+  const id = String(src.id || `req_${Date.now()}`);
   const year = new Date(src.created_at || src.createdAt || Date.now()).getFullYear() || new Date().getFullYear();
   const reference = String(src.reference || `KIN-CCG-${year}-${id.slice(-4).toUpperCase()}`);
 
@@ -78,7 +135,7 @@ export function normalizeConciergeRequestRecord(raw: any): ConciergerieRequest {
   const email = String(src.email || clientObj.email || '').trim();
 
   const projectType = String(src.project_type || src.projet || 'Acheter');
-  const propertyType = String(src.property_type || src.typeBien || 'Appartement');
+  const propertyType = String(src.property_type || src.typeBien || 'Autre');
   const commune = String(src.commune || locObj.commune || 'Gombe');
   const quartier = src.quartier || locObj.quartier || null;
 
@@ -89,7 +146,7 @@ export function normalizeConciergeRequestRecord(raw: any): ConciergerieRequest {
       ? Number(budgetObj.min)
       : undefined;
   const budgetMaxNum = Number(src.budget_max ?? budgetObj.max ?? 0) || 0;
-  const currency = ((src.currency || budgetObj.devise || 'USD') as string).toUpperCase() === 'CDF' ? 'CDF' : 'USD';
+  const currency = String(src.currency || budgetObj.devise || 'USD').toUpperCase() === 'CDF' ? 'CDF' : 'USD';
 
   const bedrooms =
     src.bedrooms !== undefined && src.bedrooms !== null && src.bedrooms !== ''
@@ -107,15 +164,21 @@ export function normalizeConciergeRequestRecord(raw: any): ConciergerieRequest {
   const furnished = Boolean(src.furnished !== undefined ? src.furnished : caracObj.meuble);
 
   const services = parseStringArray(src.services ?? caracObj.equipementsSouhaites);
+  const serviceType = normalizeServiceLabel(src.service_type || services[0]);
   const matchedPropertyIds = parseStringArray(src.matched_property_ids);
   const description = src.description ?? clientObj.message ?? src.notes ?? null;
   const notesAdmin = src.notesAdmin ?? src.notes_admin ?? undefined;
+
+  const proposals = Array.isArray(src.proposals) ? src.proposals.map(normalizeProposal) : undefined;
+  const messages = Array.isArray(src.messages) ? src.messages.map(normalizeMessage) : undefined;
+  const history = Array.isArray(src.history) ? src.history.map(normalizeHistory) : undefined;
 
   return {
     ...src,
     id,
     reference,
     user_id: src.user_id ?? null,
+    service_type: serviceType,
     full_name: fullName,
     phone,
     whatsapp,
@@ -131,44 +194,48 @@ export function normalizeConciergeRequestRecord(raw: any): ConciergerieRequest {
     bathrooms: bathrooms ?? null,
     parking,
     furnished,
-    services: services.length > 0 ? services : ['Recherche de biens'],
+    services: services.length > 0 ? services : [serviceType],
     description,
     notes: src.notes ?? description ?? undefined,
     notesAdmin,
-    status: normalizeStatus(src.status),
+    status: normalizeConciergeStatusP2(src.status),
     assigned_agent_id: src.assigned_agent_id ?? null,
     assigned_agent_name: src.assigned_agent_name ?? null,
+    assigned_by: src.assigned_by ?? null,
+    assigned_at: src.assigned_at ?? null,
     matched_property_ids: matchedPropertyIds,
+    proposals,
+    messages,
+    history,
     created_at: src.created_at || src.createdAt || nowIso,
     updated_at: src.updated_at || src.updatedAt || nowIso,
 
-    // Structure imbriquée compatible UI
     projet: projectType as any,
     typeBien: propertyType as any,
     localisation: {
       commune,
-      quartier: quartier || undefined
+      quartier: quartier || undefined,
     },
     budget: {
       min: budgetMinNum,
       max: budgetMaxNum,
-      devise: currency
+      devise: currency,
     },
     caracteristiques: {
       chambres: bedrooms,
       sallesDeBain: bathrooms,
       parking,
-      meuble: furnished
+      meuble: furnished,
     },
     client: {
       nomComplet: fullName,
       telephone: phone,
       whatsapp: whatsapp || undefined,
-      email,
-      message: description || undefined
+      email: email || undefined,
+      message: description || undefined,
     },
     createdAt: src.createdAt || src.created_at || nowIso,
-    updatedAt: src.updatedAt || src.updated_at || nowIso
+    updatedAt: src.updatedAt || src.updated_at || nowIso,
   };
 }
 
@@ -179,7 +246,7 @@ export function normalizePropertyVisitRecord(raw: any): PropertyVisitRecord {
 
   return {
     ...src,
-    id: String(src.id || `pv_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`),
+    id: String(src.id || `pv_${Date.now()}`),
     request_id: String(src.request_id || ''),
     property_id: src.property_id ?? null,
     property_title: src.property_title ?? null,
@@ -191,7 +258,7 @@ export function normalizePropertyVisitRecord(raw: any): PropertyVisitRecord {
     status: String(src.status || 'scheduled'),
     notes: src.notes ?? null,
     created_at: src.created_at || new Date().toISOString(),
-    updated_at: src.updated_at || new Date().toISOString()
+    updated_at: src.updated_at || new Date().toISOString(),
   };
 }
 
@@ -205,256 +272,401 @@ async function safeParseJson(res: Response): Promise<any> {
   }
 }
 
-export function getLocalStoredRequests(): ConciergerieRequest[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed.map(normalizeConciergeRequestRecord);
-      }
-    }
-  } catch {}
-  return [];
-}
-
-export function saveLocalStoredRequest(req: ConciergerieRequest) {
-  try {
-    const normalized = normalizeConciergeRequestRecord(req);
-    const existing = getLocalStoredRequests();
-    localStorage.setItem(
-      LOCAL_STORAGE_KEY,
-      JSON.stringify([normalized, ...existing.filter((r) => r.id !== normalized.id)])
-    );
-  } catch {}
-}
-
-export function getLocalStoredVisits(): PropertyVisitRecord[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_VISITS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed.map(normalizePropertyVisitRecord);
-      }
-    }
-  } catch {}
-  return [];
-}
-
-export function saveLocalStoredVisit(visit: PropertyVisitRecord) {
-  try {
-    const normalized = normalizePropertyVisitRecord(visit);
-    const existing = getLocalStoredVisits();
-    localStorage.setItem(
-      LOCAL_STORAGE_VISITS_KEY,
-      JSON.stringify([normalized, ...existing.filter((v) => v.id !== normalized.id)])
-    );
-  } catch {}
+function extractApiError(json: any, status: number, fallback: string): string {
+  const detailsText = Array.isArray(json?.details) && json.details.length > 0 ? ` (${json.details.join(' ')})` : '';
+  if (json?.error) return `${json.error}${detailsText}`;
+  if (json?.message) return `${json.message}${detailsText}`;
+  if (status >= 500) return 'Le serveur est momentanément indisponible. Veuillez réessayer.';
+  if (status === 404) return 'Service ou dossier introuvable.';
+  if (status === 403) return 'Accès non autorisé pour cette action.';
+  if (status === 401) return 'Veuillez vous connecter pour effectuer cette action.';
+  return fallback;
 }
 
 /**
- * Envoi de la demande de conciergerie avec validation stricte frontend ET backend
+ * Envoi strict serveur uniquement — aucun stockage local silencieux.
  */
 export async function submitConciergerieRequest(formData: any): Promise<SubmitConciergerieResponse> {
-  // 1. Validation Frontend préliminaire
   const clientValidation = validateConciergerieRequest(formData);
   if (!clientValidation.isValid || !clientValidation.sanitized) {
     return {
       success: false,
-      error: 'Veuillez corriger les erreurs dans le formulaire.',
-      errors: clientValidation.errors
+      error: 'Veuillez corriger les champs signalés dans le formulaire.',
+      errors: clientValidation.errors,
     };
   }
 
-  // 2. Matching intelligent immédiat côté client pour retour instantané
-  let availableProperties = initialProperties;
-  try {
-    const stored = localStorage.getItem('kinimmo_properties');
-    if (stored) {
-      const parsed = JSON.parse(stored);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        availableProperties = parsed;
-      }
-    }
-  } catch {}
-
-  const matches = findMatchingProperties(clientValidation.sanitized, availableProperties);
-
-  // 3. Appel de l'API Express (Aperçu ou Hostinger MySQL)
-  let shouldFallbackOffline = false;
   try {
     const res = await secureFetch('/concierge-requests', {
       method: 'POST',
-      body: JSON.stringify({
-        ...clientValidation.sanitized,
-        matched_properties: matches.map((m) => ({
-          id: m.property.id,
-          score: m.score
-        }))
-      })
+      body: JSON.stringify(clientValidation.sanitized),
     });
 
     const json = await safeParseJson(res);
-
     if (res.ok && json.success) {
       const normalizedData = normalizeConciergeRequestRecord({
         ...clientValidation.sanitized,
         ...(json.data || {}),
-        reference: json.reference || json.data?.reference
+        reference: json.reference || json.data?.reference,
       });
-      saveLocalStoredRequest(normalizedData);
       return {
         success: true,
         message: json.message || 'Votre demande a été enregistrée avec succès.',
         reference: normalizedData.reference,
         data: normalizedData,
-        matched_properties:
-          Array.isArray(json.matched_properties) &&
-          json.matched_properties.length > 0 &&
-          json.matched_properties.every((m: any) => m && m.property && m.property.id)
-            ? json.matched_properties
-            : matches
       };
     }
 
-    // Erreur métier ou serveur JSON explicite : ne pas masquer silencieusement
-    if (res.status >= 400 && res.status < 502 && (json.error || json.message || json.errors || json.details)) {
-      const detailsText = Array.isArray(json.details) ? ` (${json.details.join(' ')})` : '';
-      return {
-        success: false,
-        error: `${json.error || json.message || 'Erreur lors de l’enregistrement de votre demande.'}${detailsText}`,
-        errors: json.errors && typeof json.errors === 'object' ? json.errors : undefined
-      };
-    }
-
-    // Passerelle indisponible / HTML 502-504 : bascule résiliente
-    if (res.status >= 502 || res.status === 404) {
-      shouldFallbackOffline = true;
-    } else {
-      return {
-        success: false,
-        error: json.error || json.message || `Erreur serveur (HTTP ${res.status}). Veuillez réessayer.`
-      };
-    }
-  } catch (apiErr) {
-    console.warn('Backend API request unreachable, switching to resilient local store:', apiErr);
-    shouldFallbackOffline = true;
-  }
-
-  if (!shouldFallbackOffline) {
     return {
       success: false,
-      error: 'Impossible de confirmer l’enregistrement auprès du serveur. Veuillez réessayer.'
-    };
-  }
-
-  // 4. Fallback Durable Local Storage uniquement si serveur réellement injoignable
-  try {
-    const sanitized = clientValidation.sanitized || {};
-    const now = new Date();
-    const id = `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const reference = `KIN-CCG-${now.getFullYear()}-${randomSuffix}`;
-
-    const fallbackReq = normalizeConciergeRequestRecord({
-      ...sanitized,
-      id,
-      reference,
-      status: matches.length > 0 && matches[0].score >= 60 ? 'properties_found' : 'new',
-      matched_property_ids: matches.map((m) => m.property.id),
-      created_at: now.toISOString(),
-      updated_at: now.toISOString()
-    });
-
-    saveLocalStoredRequest(fallbackReq);
-
-    return {
-      success: true,
-      message: 'Votre demande a été enregistrée avec succès auprès de la Conciergerie Kinimmo.',
-      reference,
-      data: fallbackReq,
-      matched_properties: matches
+      error: extractApiError(json, res.status, 'Impossible d’enregistrer votre demande pour le moment.'),
+      errors: json.errors && typeof json.errors === 'object' ? json.errors : undefined,
     };
   } catch (err: any) {
-    console.error('Concierge fallback error:', err);
     return {
       success: false,
-      error: err?.message || 'Impossible d\'enregistrer votre demande pour le moment. Veuillez réessayer.'
+      error:
+        err?.message && !String(err.message).toLowerCase().includes('failed to fetch')
+          ? err.message
+          : 'Connexion au serveur impossible. Vérifiez votre connexion internet et réessayez.',
     };
   }
 }
 
 /**
- * Récupération de l'historique des demandes de conciergerie
+ * Consultation publique sécurisée d'un dossier via numéro de suivi + téléphone
  */
-export async function fetchConciergeRequests(): Promise<ConciergerieRequest[]> {
+export async function trackConciergeRequest(
+  reference: string,
+  phone: string
+): Promise<{ success: boolean; data?: ConciergerieRequest; error?: string }> {
   try {
-    const res = await secureFetch('/concierge-requests');
-    if (res.ok) {
-      const json = await safeParseJson(res);
-      if (json.success && Array.isArray(json.data)) {
-        return json.data.map(normalizeConciergeRequestRecord);
-      }
-    } else if (res.status === 401 || res.status === 403) {
-      return [];
+    const res = await secureFetch('/concierge-requests/track', {
+      method: 'POST',
+      body: JSON.stringify({ reference: reference.trim(), phone: phone.trim() }),
+    });
+    const json = await safeParseJson(res);
+    if (res.ok && json.success && json.data) {
+      return {
+        success: true,
+        data: normalizeConciergeRequestRecord(json.data),
+      };
     }
-  } catch {}
+    return {
+      success: false,
+      error: extractApiError(json, res.status, 'Impossible de retrouver ce dossier.'),
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Connexion au serveur impossible. Veuillez réessayer.',
+    };
+  }
+}
 
-  return getLocalStoredRequests();
+/**
+ * Envoi d'un message client depuis le suivi public
+ */
+export async function sendClientConciergeMessage(
+  reference: string,
+  phone: string,
+  message: string
+): Promise<{ success: boolean; data?: ConciergeDossierDetails; error?: string }> {
+  try {
+    const res = await secureFetch('/concierge-requests/track/messages', {
+      method: 'POST',
+      body: JSON.stringify({ reference: reference.trim(), phone: phone.trim(), message }),
+    });
+    const json = await safeParseJson(res);
+    if (res.ok && json.success && json.data) {
+      return {
+        success: true,
+        data: {
+          proposals: Array.isArray(json.data.proposals) ? json.data.proposals.map(normalizeProposal) : [],
+          messages: Array.isArray(json.data.messages) ? json.data.messages.map(normalizeMessage) : [],
+          history: Array.isArray(json.data.history) ? json.data.history.map(normalizeHistory) : [],
+        },
+      };
+    }
+    return {
+      success: false,
+      error: extractApiError(json, res.status, 'Impossible d’envoyer votre message.'),
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Erreur réseau lors de l’envoi du message. Veuillez réessayer.',
+    };
+  }
+}
+
+/**
+ * Réponse du client (Accepter / Refuser) sur un bien proposé
+ */
+export async function respondToConciergeProposal(
+  propertyId: string,
+  payload: {
+    reference: string;
+    phone: string;
+    decision: 'accepted' | 'rejected';
+    comment?: string;
+  }
+): Promise<{ success: boolean; data?: ConciergeDossierDetails; error?: string }> {
+  try {
+    const res = await secureFetch(
+      `/concierge-requests/track/proposals/${encodeURIComponent(propertyId)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    const json = await safeParseJson(res);
+    if (res.ok && json.success && json.data) {
+      return {
+        success: true,
+        data: {
+          proposals: Array.isArray(json.data.proposals) ? json.data.proposals.map(normalizeProposal) : [],
+          messages: Array.isArray(json.data.messages) ? json.data.messages.map(normalizeMessage) : [],
+          history: Array.isArray(json.data.history) ? json.data.history.map(normalizeHistory) : [],
+        },
+      };
+    }
+    return {
+      success: false,
+      error: extractApiError(json, res.status, 'Impossible d’enregistrer votre réponse.'),
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Erreur réseau lors de l’envoi de votre décision. Veuillez réessayer.',
+    };
+  }
+}
+
+/**
+ * Récupération des demandes du client connecté
+ */
+export async function fetchMyConciergeRequests(): Promise<ConciergerieRequest[]> {
+  try {
+    const res = await secureFetch('/concierge-requests/my');
+    if (!res.ok) return [];
+    const json = await safeParseJson(res);
+    if (json.success && Array.isArray(json.data)) {
+      return json.data.map(normalizeConciergeRequestRecord);
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Récupération des membres d'équipe (admin / agent) pour attribution
+ */
+export async function fetchConciergeTeamMembers(): Promise<ConciergeTeamMember[]> {
+  try {
+    const res = await secureFetch('/concierge-requests/team-members');
+    if (!res.ok) return [];
+    const json = await safeParseJson(res);
+    if (json.success && Array.isArray(json.data)) {
+      return json.data;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export interface ConciergeListFilters {
+  status?: string;
+  service_type?: string;
+  commune?: string;
+  assigned_agent_id?: string;
+  q?: string;
+}
+
+/**
+ * Récupération des demandes pour l'équipe / admin avec filtres optionnels
+ */
+export async function fetchConciergeRequests(filters?: ConciergeListFilters): Promise<ConciergerieRequest[]> {
+  const params = new URLSearchParams();
+  if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
+  if (filters?.service_type && filters.service_type !== 'all') params.set('service_type', filters.service_type);
+  if (filters?.commune && filters.commune !== 'all') params.set('commune', filters.commune);
+  if (filters?.assigned_agent_id && filters.assigned_agent_id !== 'all') {
+    params.set('assigned_agent_id', filters.assigned_agent_id);
+  }
+  if (filters?.q && filters.q.trim()) params.set('q', filters.q.trim());
+
+  const qs = params.toString();
+  const path = qs ? `/concierge-requests?${qs}` : '/concierge-requests';
+
+  const res = await secureFetch(path);
+  const json = await safeParseJson(res);
+  if (res.ok && json.success && Array.isArray(json.data)) {
+    return json.data.map(normalizeConciergeRequestRecord);
+  }
+  if (res.status === 401 || res.status === 403) {
+    return [];
+  }
+  throw new Error(extractApiError(json, res.status, 'Impossible de charger les demandes de conciergerie.'));
 }
 
 export const fetchConciergerieRequests = fetchConciergeRequests;
 
 /**
- * Mise à jour complète d'une demande de conciergerie (Champs, client, projet, agent, statut, notes)
+ * Détail complet d'un dossier côté équipe (incluant propositions, messages, historique, visites)
  */
-export async function updateConciergeRequestFull(
-  id: string,
-  updateData: Partial<ConciergeRequest>
-): Promise<{ success: boolean; data?: any; error?: string }> {
+export async function fetchConciergeRequestDetail(
+  id: string
+): Promise<{ success: boolean; data?: ConciergerieRequest; error?: string }> {
   try {
-    const res = await secureFetch(`/concierge-requests/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(updateData)
-    });
+    const res = await secureFetch(`/concierge-requests/${encodeURIComponent(id)}`);
     const json = await safeParseJson(res);
-    if (res.ok && json.success !== false) {
-      const normalized = json.data ? normalizeConciergeRequestRecord(json.data) : undefined;
-      if (normalized) {
-        saveLocalStoredRequest(normalized);
-      }
-      return { success: true, data: normalized || json.data };
+    if (res.ok && json.success && json.data) {
+      return { success: true, data: normalizeConciergeRequestRecord(json.data) };
     }
     return {
       success: false,
-      error: json.message || json.error || `Erreur serveur (HTTP ${res.status})`
+      error: extractApiError(json, res.status, 'Impossible de charger le dossier.'),
     };
-  } catch (err: any) {
-    // Fallback local uniquement si hors-ligne
-    try {
-      const nowIso = new Date().toISOString();
-      const existing = getLocalStoredRequests();
-      const found = existing.find((r) => r.id === id);
-      if (found) {
-        const updated = normalizeConciergeRequestRecord({
-          ...found,
-          ...updateData,
-          id,
-          updated_at: nowIso,
-          updatedAt: nowIso
-        });
-        saveLocalStoredRequest(updated);
-        return { success: true, data: updated };
-      }
-    } catch {}
-    return { success: false, error: err?.message || 'Erreur lors de la mise à jour.' };
+  } catch {
+    return { success: false, error: 'Erreur réseau lors du chargement du dossier.' };
   }
 }
 
 /**
- * Mise à jour du statut ou note administrative d'une demande de conciergerie
+ * Pré-scoring algorithmique côté serveur pour l'équipe
  */
+export async function fetchConciergeMatches(
+  id: string
+): Promise<{ success: boolean; data: ConciergeMatchCandidate[]; error?: string }> {
+  try {
+    const res = await secureFetch(`/concierge-requests/${encodeURIComponent(id)}/matches`);
+    const json = await safeParseJson(res);
+    if (res.ok && json.success && Array.isArray(json.data)) {
+      return { success: true, data: json.data };
+    }
+    return {
+      success: false,
+      data: [],
+      error: extractApiError(json, res.status, 'Impossible de calculer les correspondances.'),
+    };
+  } catch {
+    return {
+      success: false,
+      data: [],
+      error: 'Erreur réseau lors du calcul des correspondances.',
+    };
+  }
+}
+
+/**
+ * Validation & envoi des biens sélectionnés par l'équipe au client
+ */
+export async function sendConciergeProposals(
+  requestId: string,
+  payload: {
+    proposals: Array<{ propertyId: string; score: number; reasons: string[] }>;
+    teamNote?: string;
+  }
+): Promise<{ success: boolean; status?: string; data?: ConciergeDossierDetails; message?: string; error?: string }> {
+  try {
+    const res = await secureFetch(`/concierge-requests/${encodeURIComponent(requestId)}/proposals`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const json = await safeParseJson(res);
+    if (res.ok && json.success) {
+      return {
+        success: true,
+        message: json.message,
+        status: json.data?.status,
+        data: json.data
+          ? {
+              proposals: Array.isArray(json.data.proposals) ? json.data.proposals.map(normalizeProposal) : [],
+              messages: Array.isArray(json.data.messages) ? json.data.messages.map(normalizeMessage) : [],
+              history: Array.isArray(json.data.history) ? json.data.history.map(normalizeHistory) : [],
+            }
+          : undefined,
+      };
+    }
+    return {
+      success: false,
+      error: extractApiError(json, res.status, 'Impossible d’envoyer la proposition au client.'),
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Erreur réseau lors de l’envoi de la proposition.',
+    };
+  }
+}
+
+/**
+ * Envoi d'un message de l'équipe au client sur un dossier
+ */
+export async function sendStaffConciergeMessage(
+  requestId: string,
+  message: string
+): Promise<{ success: boolean; data?: ConciergeDossierDetails; error?: string }> {
+  try {
+    const res = await secureFetch(`/concierge-requests/${encodeURIComponent(requestId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    });
+    const json = await safeParseJson(res);
+    if (res.ok && json.success && json.data) {
+      return {
+        success: true,
+        data: {
+          proposals: Array.isArray(json.data.proposals) ? json.data.proposals.map(normalizeProposal) : [],
+          messages: Array.isArray(json.data.messages) ? json.data.messages.map(normalizeMessage) : [],
+          history: Array.isArray(json.data.history) ? json.data.history.map(normalizeHistory) : [],
+        },
+      };
+    }
+    return {
+      success: false,
+      error: extractApiError(json, res.status, 'Impossible d’envoyer le message.'),
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Erreur réseau lors de l’envoi du message.',
+    };
+  }
+}
+
+/**
+ * Mise à jour complète d'une demande (assignation, statut, notes, critères)
+ */
+export async function updateConciergeRequestFull(
+  id: string,
+  updateData: Partial<ConciergeRequest>
+): Promise<{ success: boolean; data?: ConciergerieRequest; error?: string }> {
+  try {
+    const res = await secureFetch(`/concierge-requests/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(updateData),
+    });
+    const json = await safeParseJson(res);
+    if (res.ok && json.success !== false) {
+      const normalized = json.data ? normalizeConciergeRequestRecord(json.data) : undefined;
+      return { success: true, data: normalized };
+    }
+    return {
+      success: false,
+      error: extractApiError(json, res.status, 'Erreur lors de la mise à jour.'),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Erreur réseau lors de la mise à jour.',
+    };
+  }
+}
+
 export async function updateConciergeRequestStatus(
   id: string,
   newStatus?: ConciergeRequestStatus | string,
@@ -469,41 +681,17 @@ export async function updateConciergeRequestStatus(
   try {
     const res = await secureFetch(`/concierge-requests/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
     });
     const json = await safeParseJson(res);
-    if (res.ok && json.success !== false) {
-      if (json.data) {
-        saveLocalStoredRequest(normalizeConciergeRequestRecord(json.data));
-      }
-      return true;
-    }
+    return Boolean(res.ok && json.success !== false);
+  } catch {
     return false;
-  } catch {}
-
-  try {
-    const nowIso = new Date().toISOString();
-    const existing = getLocalStoredRequests();
-    const found = existing.find((r) => r.id === id);
-    if (found) {
-      const updated = normalizeConciergeRequestRecord({
-        ...found,
-        ...(newStatus !== undefined ? { status: newStatus as any } : {}),
-        ...(notesAdmin !== undefined ? { notesAdmin } : {}),
-        ...(assignedAgentId !== undefined ? { assigned_agent_id: assignedAgentId } : {}),
-        updated_at: nowIso,
-        updatedAt: nowIso
-      });
-      saveLocalStoredRequest(updated);
-      return true;
-    }
-  } catch {}
-
-  return false;
+  }
 }
 
 /**
- * Récupération des visites immobilières (property_visits)
+ * Visites immobilières associées aux dossiers
  */
 export async function fetchPropertyVisits(requestId?: string): Promise<PropertyVisitRecord[]> {
   try {
@@ -516,57 +704,38 @@ export async function fetchPropertyVisits(requestId?: string): Promise<PropertyV
       if (json.success && Array.isArray(json.data)) {
         return json.data.map(normalizePropertyVisitRecord);
       }
-    } else if (res.status === 401 || res.status === 403) {
-      return [];
     }
-  } catch {}
-
-  const local = getLocalStoredVisits();
-  if (requestId) {
-    return local.filter((v) => v.request_id === requestId);
+    return [];
+  } catch {
+    return [];
   }
-  return local;
 }
 
-/**
- * Planification d'une nouvelle visite immobilière (property_visits)
- */
 export async function schedulePropertyVisit(
   visitData: Omit<PropertyVisitRecord, 'id' | 'created_at' | 'updated_at'> & { id?: string }
 ): Promise<{ success: boolean; data?: PropertyVisitRecord; error?: string }> {
-  const id = visitData.id || `pv_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const now = new Date().toISOString();
-  const record = normalizePropertyVisitRecord({
-    ...visitData,
-    id,
-    created_at: now,
-    updated_at: now
-  });
-
   try {
     const res = await secureFetch('/property-visits', {
       method: 'POST',
-      body: JSON.stringify(record)
+      body: JSON.stringify(visitData),
     });
     const json = await safeParseJson(res);
     if (res.ok && json.success !== false) {
-      const normalized = json.data ? normalizePropertyVisitRecord(json.data) : record;
-      saveLocalStoredVisit(normalized);
+      const normalized = normalizePropertyVisitRecord(json.data || visitData);
       return { success: true, data: normalized };
     }
     return {
       success: false,
-      error: json.message || json.error || `Erreur serveur (HTTP ${res.status})`
+      error: extractApiError(json, res.status, 'Impossible de planifier la visite.'),
     };
   } catch {
-    saveLocalStoredVisit(record);
-    return { success: true, data: record };
+    return {
+      success: false,
+      error: 'Erreur réseau lors de la planification de la visite.',
+    };
   }
 }
 
-/**
- * Mise à jour d'une visite immobilière
- */
 export async function updatePropertyVisitStatus(
   visitId: string,
   status: string,
@@ -575,45 +744,21 @@ export async function updatePropertyVisitStatus(
   try {
     const res = await secureFetch(`/property-visits/${encodeURIComponent(visitId)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ status, notes })
+      body: JSON.stringify({ status, notes }),
     });
-    if (res.ok) return true;
+    return res.ok;
+  } catch {
     return false;
-  } catch {}
-
-  try {
-    const existing = getLocalStoredVisits();
-    const found = existing.find((v) => v.id === visitId);
-    if (found) {
-      found.status = status;
-      if (notes !== undefined) found.notes = notes;
-      found.updated_at = new Date().toISOString();
-      saveLocalStoredVisit(found);
-      return true;
-    }
-  } catch {}
-
-  return false;
+  }
 }
 
-/**
- * Suppression d'une visite immobilière
- */
 export async function deletePropertyVisit(visitId: string): Promise<boolean> {
   try {
     const res = await secureFetch(`/property-visits/${encodeURIComponent(visitId)}`, {
-      method: 'DELETE'
+      method: 'DELETE',
     });
-    if (res.ok) return true;
+    return res.ok;
+  } catch {
     return false;
-  } catch {}
-
-  try {
-    const existing = getLocalStoredVisits();
-    const updated = existing.filter((v) => v.id !== visitId);
-    localStorage.setItem(LOCAL_STORAGE_VISITS_KEY, JSON.stringify(updated));
-    return true;
-  } catch {}
-
-  return false;
+  }
 }

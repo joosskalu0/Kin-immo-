@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import {
   Mail,
   Lock,
@@ -28,6 +29,7 @@ import { AuthPageView, goBackOrFallback } from '../../utils/navigation';
 import {
   ACCOUNT_ROLE_OPTIONS,
   TERMS_VERSION,
+  isSafeInternalRedirectPath,
   isValidEmailAddress,
   normalizeEmailAddress,
   normalizePhoneRdc,
@@ -45,6 +47,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   authToken = null,
   onNavigatePath,
 }) => {
+  const { sessionNotice, clearSessionNotice, setAuthenticatedUser } = useAuth();
   const {
     user,
     setUser,
@@ -55,12 +58,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     clearInvite,
   } = useApp();
 
+  const currentSearch = typeof window !== 'undefined' ? window.location.search : '';
+
   const nextRedirect = React.useMemo(() => {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
+    if (!currentSearch) return null;
+    const params = new URLSearchParams(currentSearch);
     const next = params.get('next');
-    return next && next.startsWith('/') ? next : null;
-  }, []);
+    return next && isSafeInternalRedirectPath(next) && !next.startsWith('/connexion') ? next : null;
+  }, [currentSearch]);
+
+  const urlSessionNotice = React.useMemo(() => {
+    if (sessionNotice) return sessionNotice;
+    if (!currentSearch) return null;
+    const params = new URLSearchParams(currentSearch);
+    if (params.get('expired') === '1') {
+      return 'Votre session a expiré. Veuillez vous reconnecter.';
+    }
+    if (params.get('reason') === 'logout_other_tab') {
+      return 'Vous avez été déconnecté depuis un autre onglet.';
+    }
+    return null;
+  }, [currentSearch, sessionNotice]);
 
   const [view, setView] = useState<AuthPageView>(authView);
   const [step, setStep] = useState<'form' | 'verify_email_pending'>('form');
@@ -238,12 +256,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
 
-      setUser(loggedUser);
+      setAuthenticatedUser(loggedUser);
+      clearSessionNotice();
       setIsLoading(false);
       setSuccessMessage(`Connexion réussie. Bienvenue ${loggedUser.name} !`);
-      setTimeout(() => {
-        navigateAfterAuth(loggedUser);
-      }, 450);
+      navigateAfterAuth(loggedUser);
     } catch (err: any) {
       setIsLoading(false);
       setError(formatAuthErrorMessage(err, 'login'));
@@ -370,7 +387,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         addAgent(newAgent);
       }
 
-      setUser(createdUser);
+      setAuthenticatedUser(createdUser);
+      clearSessionNotice();
       setIsLoading(false);
 
       if (cleanEmail) {
@@ -379,9 +397,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         setStep('verify_email_pending');
       } else {
         setSuccessMessage('Compte créé avec succès ! Vous pouvez rechercher, contacter et publier dès maintenant.');
-        setTimeout(() => {
-          navigateAfterAuth(createdUser);
-        }, 700);
+        navigateAfterAuth(createdUser);
       }
     } catch (err: any) {
       setIsLoading(false);
@@ -539,6 +555,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       />
 
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4 shadow-2xs">
+        {urlSessionNotice && !error && !successMessage && (
+          <div
+            data-testid="auth-session-notice"
+            role="status"
+            className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs sm:text-sm font-semibold flex items-start gap-2.5"
+          >
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <span>{urlSessionNotice}</span>
+          </div>
+        )}
+
         {successMessage && (
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-bold flex items-start gap-2.5">
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
@@ -884,7 +911,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 onClick={() => {
                   setView('login');
                   setError(null);
-                  onNavigatePath('/connexion');
+                  onNavigatePath(nextRedirect ? `/connexion?next=${encodeURIComponent(nextRedirect)}` : '/connexion');
                 }}
                 className={`min-h-[42px] text-xs font-extrabold rounded-lg transition-all cursor-pointer ${
                   view === 'login'
@@ -900,7 +927,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 onClick={() => {
                   setView('register');
                   setError(null);
-                  onNavigatePath('/inscription');
+                  onNavigatePath(nextRedirect ? `/inscription?next=${encodeURIComponent(nextRedirect)}` : '/inscription');
                 }}
                 className={`min-h-[42px] text-xs font-extrabold rounded-lg transition-all cursor-pointer ${
                   view === 'register'

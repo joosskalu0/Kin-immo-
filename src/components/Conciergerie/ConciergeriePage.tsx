@@ -1,51 +1,61 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Sparkles,
-  ArrowRight,
-  ShieldCheck,
-  CheckCircle2,
-  Clock,
-  Building2,
-  MapPin,
-  DollarSign,
-  BedDouble,
-  Bath,
-  Car,
-  Armchair,
-  CheckSquare,
-  Square,
-  Send,
   AlertCircle,
-  Phone,
-  MessageCircle,
-  Mail,
-  User,
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
+  Copy,
+  FileCheck2,
+  HelpCircle,
+  History,
+  MapPin,
+  MessageSquare,
+  RefreshCw,
+  Scale,
   Search,
-  Eye,
-  Calendar,
-  X
+  Send,
+  ThumbsDown,
+  ThumbsUp,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import {
+  ConciergeProposalRecord,
   ConciergerieProjet,
-  ConciergerieTypeBien,
   ConciergerieService,
-  ConciergerieRequest
+  ConciergerieTypeBien,
+  ConciergerieRequest,
 } from '../../types';
 import {
+  CONCIERGE_P2_STATUSES,
+  CONCIERGE_SERVICES_P2,
   CONCIERGERIE_PROJETS,
   CONCIERGERIE_TYPES_BIEN,
-  CONCIERGERIE_SERVICES,
   KINSHASA_COMMUNES,
-  validateConciergerieRequest
+  getConciergeStatusMeta,
+  isCustomSearchService,
+  normalizeConciergeStatusP2,
+  validateConciergerieRequest,
 } from '../../utils/conciergerieValidation';
-import { findMatchingProperties, PropertyMatchResult } from '../../utils/propertyMatching';
-import { normalizeConciergeRequestRecord, submitConciergerieRequest } from '../../services/conciergerieApi';
+import {
+  fetchMyConciergeRequests,
+  respondToConciergeProposal,
+  sendClientConciergeMessage,
+  submitConciergerieRequest,
+  trackConciergeRequest,
+} from '../../services/conciergerieApi';
 import { useApp } from '../../context/AppContext';
+import { getPropertySlug } from '../../utils/shareUtils';
 
 interface ConciergeriePageProps {
   onReturnHome?: () => void;
   onExploreProperties?: () => void;
+  onNavigatePath?: (path: string) => void;
   initialCriteria?: {
     projet?: ConciergerieProjet;
     typeBien?: ConciergerieTypeBien;
@@ -54,778 +64,605 @@ interface ConciergeriePageProps {
   };
 }
 
+const SERVICE_ICONS: Record<string, React.ReactNode> = {
+  custom_search: <Search className="w-4 h-4" />,
+  accompanied_visit: <Users className="w-4 h-4" />,
+  document_verification: <FileCheck2 className="w-4 h-4" />,
+  legal_notary: <Scale className="w-4 h-4" />,
+  other: <HelpCircle className="w-4 h-4" />,
+};
+
 export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
   onReturnHome,
   onExploreProperties,
-  initialCriteria
+  onNavigatePath,
+  initialCriteria,
 }) => {
-  const { contactSettings, properties } = useApp();
-  const formRef = useRef<HTMLDivElement>(null);
+  const { user: currentUser, contactSettings } = useApp();
 
-  // État des correspondances automatiques
-  const [submissionMatches, setSubmissionMatches] = useState<PropertyMatchResult[]>([]);
+  const [activeTab, setActiveTab] = useState<'create' | 'track'>('create');
 
-  // État du formulaire
-  const [projet, setProjet] = useState<ConciergerieProjet>(initialCriteria?.projet || 'Acheter');
-  const [typeBien, setTypeBien] = useState<ConciergerieTypeBien>(initialCriteria?.typeBien || 'Appartement');
+  // Formulaire simplifié P2 (5 champs essentiels + service + critères optionnels si recherche)
+  const [selectedService, setSelectedService] = useState<ConciergerieService>('Recherche de bien sur mesure');
+  const [fullName, setFullName] = useState<string>('');
+  const [phone, setPhone] = useState<string>('');
   const [commune, setCommune] = useState<string>(initialCriteria?.commune || 'Gombe');
-  const [quartier, setQuartier] = useState<string>(initialCriteria?.quartier || '');
-  const [budgetMin, setBudgetMin] = useState<string>('');
   const [budgetMax, setBudgetMax] = useState<string>('');
-  const [devise, setDevise] = useState<'USD' | 'CDF'>('USD');
-  const [chambres, setChambres] = useState<string>('3');
-  const [sallesDeBain, setSallesDeBain] = useState<string>('2');
-  const [parking, setParking] = useState<boolean>(true);
-  const [meuble, setMeuble] = useState<boolean>(false);
-  const [services, setServices] = useState<ConciergerieService[]>([
-    'Recherche de biens',
-    'Organisation de visites',
-    'Vérification des informations disponibles'
-  ]);
-  const [nomComplet, setNomComplet] = useState<string>('');
-  const [telephone, setTelephone] = useState<string>('');
-  const [whatsapp, setWhatsapp] = useState<string>('');
+  const [currency, setCurrency] = useState<'USD' | 'CDF'>('USD');
+  const [description, setDescription] = useState<string>('');
+
+  // Critères optionnels (affichés si Recherche de bien sur mesure)
+  const [showOptionalCriteria, setShowOptionalCriteria] = useState<boolean>(false);
+  const [projet, setProjet] = useState<ConciergerieProjet | ''>(initialCriteria?.projet || '');
+  const [typeBien, setTypeBien] = useState<ConciergerieTypeBien | ''>(initialCriteria?.typeBien || '');
+  const [chambres, setChambres] = useState<string>('');
+  const [quartier, setQuartier] = useState<string>(initialCriteria?.quartier || '');
   const [email, setEmail] = useState<string>('');
-  const [message, setMessage] = useState<string>('');
 
-  // États d'aperçu et modale
-  const [showProcessPreviewModal, setShowProcessPreviewModal] = useState(false);
-  const [isPreviewModeActive, setIsPreviewModeActive] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submittedDossier, setSubmittedDossier] = useState<ConciergerieRequest | null>(null);
+  const [copiedRef, setCopiedRef] = useState<boolean>(false);
 
-  // États de soumission et erreurs de validation
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [serverError, setServerError] = useState<string | null>(null);
-  const [submittedData, setSubmittedData] = useState<ConciergerieRequest | null>(null);
+  // Onglet Suivi de dossier
+  const [trackRef, setTrackRef] = useState<string>('');
+  const [trackPhone, setTrackPhone] = useState<string>('');
+  const [isTracking, setIsTracking] = useState<boolean>(false);
+  const [trackError, setTrackError] = useState<string | null>(null);
+  const [trackedDossier, setTrackedDossier] = useState<ConciergerieRequest | null>(null);
+  const [myRequests, setMyRequests] = useState<ConciergerieRequest[]>([]);
 
-  // Synchronisation avec les paramètres URL pour l'aperçu
+  // Messages & Réponses aux propositions
+  const [clientMessage, setClientMessage] = useState<string>('');
+  const [isSendingMsg, setIsSendingMsg] = useState<boolean>(false);
+  const [msgError, setMsgError] = useState<string | null>(null);
+
+  const [proposalComments, setProposalComments] = useState<Record<string, string>>({});
+  const [respondingPropId, setRespondingPropId] = useState<string | null>(null);
+  const [proposalError, setProposalError] = useState<string | null>(null);
+
+  // Pré-remplissage utilisateur connecté & URL (?tab=suivi&ref=...)
+  useEffect(() => {
+    if (currentUser) {
+      setFullName((prev) => prev || currentUser.name || '');
+      setPhone((prev) => prev || currentUser.phone || '');
+      setEmail((prev) => prev || currentUser.email || '');
+      setTrackPhone((prev) => prev || currentUser.phone || '');
+    }
+  }, [currentUser]);
+
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      const p = (params.get('projet') || initialCriteria?.projet) as ConciergerieProjet;
-      const t = (params.get('type') || params.get('typeBien') || initialCriteria?.typeBien) as ConciergerieTypeBien;
-      const c = params.get('commune') || initialCriteria?.commune;
-      const q = params.get('quartier') || initialCriteria?.quartier;
-      const bMax = params.get('budgetMax');
+      const tabParam = params.get('tab');
+      const refParam = params.get('ref');
+      const cParam = params.get('commune') || initialCriteria?.commune;
+      const pParam = (params.get('projet') || initialCriteria?.projet) as ConciergerieProjet | undefined;
+      const tParam = (params.get('type') || params.get('typeBien') || initialCriteria?.typeBien) as
+        | ConciergerieTypeBien
+        | undefined;
+      const bMaxParam = params.get('budgetMax');
 
-      if (p && CONCIERGERIE_PROJETS.includes(p)) setProjet(p);
-      if (t && CONCIERGERIE_TYPES_BIEN.includes(t)) setTypeBien(t);
-      if (c && KINSHASA_COMMUNES.includes(c)) setCommune(c);
-      if (q) setQuartier(q);
-      if (bMax) setBudgetMax(bMax);
+      if (tabParam === 'suivi' || tabParam === 'track' || refParam) {
+        setActiveTab('track');
+      }
+      if (refParam) {
+        setTrackRef(refParam.toUpperCase());
+      }
+      if (cParam && KINSHASA_COMMUNES.includes(cParam)) setCommune(cParam);
+      if (pParam && CONCIERGERIE_PROJETS.includes(pParam)) {
+        setProjet(pParam);
+        setShowOptionalCriteria(true);
+      }
+      if (tParam && CONCIERGERIE_TYPES_BIEN.includes(tParam)) {
+        setTypeBien(tParam);
+        setShowOptionalCriteria(true);
+      }
+      if (bMaxParam) setBudgetMax(bMaxParam);
     } catch {}
   }, [initialCriteria]);
 
-  // Pré-remplissage en un clic d'un exemple concret d'aperçu
-  const handleLoadSamplePreview = () => {
-    setProjet('Acheter');
-    setTypeBien('Villa');
-    setCommune('Ngaliema');
-    setQuartier('Macampagne');
-    setBudgetMin('250000');
-    setBudgetMax('450000');
-    setDevise('USD');
-    setChambres('4');
-    setSallesDeBain('3');
-    setParking(true);
-    setMeuble(false);
-    setServices([
-      'Recherche de biens',
-      'Organisation de visites',
-      'Accompagnement à l’achat',
-      'Vérification des informations disponibles'
-    ]);
-    setNomComplet('Kalu Mukendi (Exemple d’aperçu)');
-    setTelephone('+243 82 000 1234');
-    setWhatsapp('+243 82 000 1234');
-    setEmail('kalu.mukendi@example.com');
-    setMessage('Exemple d’aperçu concret : recherche d’une villa standing avec jardin arboré, piscine et groupe électrogène. Titre foncier (certificat d’enregistrement) en ordre impératif.');
-    setErrors({});
-    setServerError(null);
-    setIsPreviewModeActive(true);
-
-    setTimeout(() => {
-      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 100);
-  };
-
-  // Défilement fluide vers le formulaire
-  const handleScrollToForm = () => {
-    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const handleToggleService = (service: ConciergerieService) => {
-    if (services.includes(service)) {
-      setServices(services.filter((s) => s !== service));
-    } else {
-      setServices([...services, service]);
+  useEffect(() => {
+    if (!currentUser) {
+      setMyRequests([]);
+      return;
     }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setServerError(null);
-
-    const formData = {
-      // Table concierge_requests :
-      project_type: projet,
-      property_type: typeBien,
-      commune,
-      quartier: quartier.trim() || null,
-      budget_min: budgetMin ? Number(budgetMin) : null,
-      budget_max: budgetMax ? Number(budgetMax) : 0,
-      currency: devise,
-      bedrooms: chambres ? Number(chambres) : null,
-      bathrooms: sallesDeBain ? Number(sallesDeBain) : null,
-      parking,
-      furnished: meuble,
-      services,
-      description: message.trim() || null,
-      full_name: nomComplet.trim(),
-      phone: telephone.trim(),
-      whatsapp: whatsapp.trim() || null,
-      email: email.trim(),
-      status: 'new' as const,
-      assigned_agent_id: null,
-      user_id: null,
-
-      // Rétrocompatibilité :
-      projet,
-      typeBien,
-      localisation: {
-        commune,
-        quartier: quartier.trim() || undefined
-      },
-      budget: {
-        min: budgetMin ? Number(budgetMin) : undefined,
-        max: budgetMax ? Number(budgetMax) : 0,
-        devise
-      },
-      caracteristiques: {
-        chambres: chambres ? Number(chambres) : undefined,
-        sallesDeBain: sallesDeBain ? Number(sallesDeBain) : undefined,
-        parking,
-        meuble
-      },
-      client: {
-        nomComplet: nomComplet.trim(),
-        telephone: telephone.trim(),
-        whatsapp: whatsapp.trim() || undefined,
-        email: email.trim(),
-        message: message.trim() || undefined
-      }
+    let active = true;
+    fetchMyConciergeRequests().then((list) => {
+      if (active) setMyRequests(list);
+    });
+    return () => {
+      active = false;
     };
+  }, [currentUser, submittedDossier]);
 
-    // 1. Validation Frontend rigoureuse
-    const clientValidation = validateConciergerieRequest(formData);
-    if (!clientValidation.isValid) {
-      setErrors(clientValidation.errors);
-      const firstErrorKey = Object.keys(clientValidation.errors)[0];
-      const el = document.getElementById(`field-${firstErrorKey}`);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+  const activeServiceOption =
+    CONCIERGE_SERVICES_P2.find((s) => s.label === selectedService) || CONCIERGE_SERVICES_P2[0];
+  const isSearchService = isCustomSearchService(selectedService);
+
+  const buildPayload = () => ({
+    service_type: selectedService,
+    services: [selectedService],
+    full_name: fullName,
+    phone,
+    whatsapp: phone,
+    email: email.trim() || undefined,
+    commune,
+    quartier: isSearchService && quartier.trim() ? quartier.trim() : undefined,
+    budget_max: budgetMax,
+    currency,
+    description,
+    project_type: isSearchService && projet ? projet : undefined,
+    property_type: isSearchService && typeBien ? typeBien : undefined,
+    bedrooms: isSearchService && chambres ? Number(chambres) : undefined,
+    user_id: currentUser?.id || undefined,
+  });
+
+  const executeSubmit = async () => {
+    setSubmitError(null);
+    const payload = buildPayload();
+    const validation = validateConciergerieRequest(payload);
+    if (!validation.isValid) {
+      setFieldErrors(validation.errors);
+      setSubmitError('Merci de vérifier les champs indiqués ci-dessous.');
       return;
     }
 
-    setErrors({});
+    setFieldErrors({});
     setIsSubmitting(true);
-
     try {
-      // 2. Validation Backend & Sauvegarde
-      const res = await submitConciergerieRequest(formData);
-
-      if (!res.success) {
-        if (res.errors) {
-          setErrors(res.errors);
-        }
-        setServerError(res.error || 'Erreur lors de la validation par le serveur.');
-        setIsSubmitting(false);
-        formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
-
-      if (res.data) {
-        const normalizedSubmitted = normalizeConciergeRequestRecord(res.data);
-        setSubmittedData(normalizedSubmitted);
-        const validServerMatches = Array.isArray(res.matched_properties)
-          ? res.matched_properties.filter((m) => m && m.property && m.property.id)
-          : [];
-        if (validServerMatches.length > 0) {
-          setSubmissionMatches(validServerMatches);
-        } else {
-          const matches = findMatchingProperties(
-            normalizedSubmitted,
-            Array.isArray(properties) ? properties : [],
-            { minScore: 10, limit: 10 }
-          );
-          setSubmissionMatches(matches);
-        }
+      const res = await submitConciergerieRequest(payload);
+      if (res.success && res.data) {
+        setSubmittedDossier(res.data);
+        setTrackRef(res.data.reference || '');
+        setTrackPhone(phone);
       } else {
-        setServerError('Réponse incomplète du serveur lors de l’enregistrement.');
-        setIsSubmitting(false);
-        formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
+        if (res.errors) setFieldErrors(res.errors);
+        setSubmitError(
+          res.error || 'L’envoi a échoué. Aucune donnée n’a été enregistrée localement. Veuillez réessayer.'
+        );
       }
+    } finally {
       setIsSubmitting(false);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (err: any) {
-      setServerError(err?.message || 'Une erreur inattendue est survenue. Veuillez réessayer.');
-      setIsSubmitting(false);
-      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
-  const handleResetForm = () => {
-    setSubmittedData(null);
-    setSubmissionMatches([]);
-    setNomComplet('');
-    setTelephone('');
-    setWhatsapp('');
-    setEmail('');
-    setMessage('');
-    setBudgetMin('');
-    setBudgetMax('');
-    setQuartier('');
-    setErrors({});
-    setServerError(null);
-    setIsPreviewModeActive(false);
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSubmit();
   };
 
-  const conciergeWhatsAppNumber = (
-    contactSettings?.vipConcierge?.whatsapp ||
+  const executeTrackLookup = async (refValue = trackRef, phoneValue = trackPhone) => {
+    setTrackError(null);
+    if (!refValue.trim() || !phoneValue.trim()) {
+      setTrackError('Veuillez saisir votre numéro de suivi et votre numéro de téléphone.');
+      return;
+    }
+    setIsTracking(true);
+    try {
+      const res = await trackConciergeRequest(refValue, phoneValue);
+      if (res.success && res.data) {
+        setTrackedDossier(res.data);
+        setTrackRef(res.data.reference || refValue.trim().toUpperCase());
+        setTrackPhone(phoneValue.trim());
+      } else {
+        setTrackedDossier(null);
+        setTrackError(res.error || 'Impossible de charger ce dossier. Veuillez réessayer.');
+      }
+    } finally {
+      setIsTracking(false);
+    }
+  };
+
+  const handleTrackSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeTrackLookup();
+  };
+
+  const handleCopyReference = async (refText: string) => {
+    try {
+      await navigator.clipboard.writeText(refText);
+      setCopiedRef(true);
+      setTimeout(() => setCopiedRef(false), 2000);
+    } catch {}
+  };
+
+  const handleOpenTrackedFromConfirmation = async () => {
+    if (!submittedDossier) return;
+    const refVal = submittedDossier.reference || '';
+    const phoneVal = submittedDossier.phone || phone;
+    setActiveTab('track');
+    setTrackRef(refVal);
+    setTrackPhone(phoneVal);
+    await executeTrackLookup(refVal, phoneVal);
+  };
+
+  const executeSendClientMessage = async () => {
+    if (!trackedDossier || !clientMessage.trim()) return;
+    setMsgError(null);
+    setIsSendingMsg(true);
+    try {
+      const res = await sendClientConciergeMessage(
+        trackedDossier.reference || trackRef,
+        trackPhone,
+        clientMessage.trim()
+      );
+      if (res.success && res.data) {
+        setTrackedDossier((prev) =>
+          prev
+            ? {
+                ...prev,
+                proposals: res.data!.proposals,
+                messages: res.data!.messages,
+                history: res.data!.history,
+              }
+            : prev
+        );
+        setClientMessage('');
+      } else {
+        setMsgError(res.error || 'Échec de l’envoi du message. Veuillez réessayer.');
+      }
+    } finally {
+      setIsSendingMsg(false);
+    }
+  };
+
+  const handleRespondProposal = async (
+    proposal: ConciergeProposalRecord,
+    decision: 'accepted' | 'rejected'
+  ) => {
+    if (!trackedDossier) return;
+    setProposalError(null);
+    setRespondingPropId(proposal.property_id);
+    try {
+      const res = await respondToConciergeProposal(proposal.property_id, {
+        reference: trackedDossier.reference || trackRef,
+        phone: trackPhone,
+        decision,
+        comment: proposalComments[proposal.property_id]?.trim() || undefined,
+      });
+      if (res.success && res.data) {
+        setTrackedDossier((prev) =>
+          prev
+            ? {
+                ...prev,
+                proposals: res.data!.proposals,
+                messages: res.data!.messages,
+                history: res.data!.history,
+              }
+            : prev
+        );
+      } else {
+        setProposalError(res.error || 'Impossible d’enregistrer votre réponse. Veuillez réessayer.');
+      }
+    } finally {
+      setRespondingPropId(null);
+    }
+  };
+
+  const openPropertyPage = (prop: ConciergeProposalRecord['property']) => {
+    if (!prop?.id) return;
+    const slug = getPropertySlug(prop as any);
+    const targetPath = `/annonces/${encodeURIComponent(slug)}`;
+    if (onNavigatePath) {
+      onNavigatePath(targetPath);
+    } else {
+      window.location.href = targetPath;
+    }
+  };
+
+  const statusSteps = CONCIERGE_P2_STATUSES.filter((s) => s.key !== 'annulee');
+  const currentTrackedStatus = trackedDossier ? normalizeConciergeStatusP2(trackedDossier.status) : 'nouvelle';
+  const currentTrackedMeta = getConciergeStatusMeta(currentTrackedStatus);
+
+  const supportWhatsApp = (
     contactSettings?.supportWhatsApp ||
-    '243845294616'
+    contactSettings?.vipConcierge?.whatsapp ||
+    '+243845294616'
   ).replace(/[^0-9]/g, '');
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-20">
-      
-      {/* 1. EN-TÊTE PROFESSIONNEL & HERO LUMINEUX */}
-      <div className="relative overflow-hidden bg-gradient-to-b from-emerald-50/50 via-white to-slate-50 border-b border-slate-200 pt-8 pb-12 sm:pb-16">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 relative z-10">
-          
-          {/* Fil d'Ariane */}
-          <div className="flex items-center gap-2 text-xs text-slate-500 mb-6 font-medium">
-            <button
-              onClick={onReturnHome}
-              className="hover:text-emerald-700 transition-colors flex items-center gap-1 cursor-pointer"
+    <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
+      {/* En-tête éditorial sobre */}
+      <div className="bg-white border-b border-slate-200">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            {onReturnHome && (
+              <button
+                type="button"
+                onClick={onReturnHome}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Retour à l’accueil</span>
+              </button>
+            )}
+            <a
+              href={`https://wa.me/${supportWhatsApp}?text=${encodeURIComponent(
+                'Bonjour Kinimmo Conciergerie, j’ai besoin d’aide pour ma demande.'
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1.5"
             >
-              <span>Accueil</span>
-            </button>
-            <span>/</span>
-            <span className="text-emerald-700 font-bold">Conciergerie Immobilière</span>
+              <span>WhatsApp direct</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-            
-            {/* Colonne Gauche : Présentation Officielle */}
-            <div className="lg:col-span-8 space-y-6">
-              
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold tracking-wide">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Service d'Accompagnement Dédié • Kinshasa</span>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
+            <div className="space-y-2 max-w-2xl">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
+                <Compass className="w-4 h-4" />
+                <span>Conciergerie Kinimmo · Kinshasa</span>
               </div>
-
-              {/* Titre Demandé */}
-              <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-slate-900 uppercase tracking-tight leading-[1.1]">
-                Votre recherche immobilière, notre accompagnement
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+                Accompagnement immobilier simple et suivi en direct
               </h1>
-
-              {/* Texte Demandé */}
-              <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl font-normal">
-                « Vous recherchez un bien immobilier mais vous n’avez pas le temps de parcourir toutes les annonces ? Kinimmo vous accompagne dans votre recherche. »
+              <p className="text-sm text-slate-600">
+                Décrivez votre demande en 1 minute, recevez votre numéro de suivi et échangez avec votre conseiller.
               </p>
-
-              {/* Bouton Demandé & Boutons d'Aperçu */}
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <button
-                  onClick={handleScrollToForm}
-                  className="px-7 py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm uppercase tracking-wider shadow-sm transition-all duration-200 flex items-center gap-3 cursor-pointer active:scale-95 group"
-                >
-                  <span>Demander l’aide de Kinimmo</span>
-                  <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
-                </button>
-
-                <button
-                  onClick={() => setShowProcessPreviewModal(true)}
-                  className="px-5 py-4 rounded-2xl bg-white hover:bg-slate-100 text-slate-800 font-bold text-xs sm:text-sm border border-slate-300 transition-all flex items-center gap-2 cursor-pointer shadow-sm"
-                  title="Voir l'aperçu complet de la prise en charge et de la démarche"
-                >
-                  <Eye className="w-4 h-4 text-emerald-600" />
-                  <span>Aperçu de la démarche</span>
-                </button>
-
-                <button
-                  onClick={handleLoadSamplePreview}
-                  className="px-4 py-4 rounded-2xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs border border-emerald-300 transition-all flex items-center gap-1.5 cursor-pointer"
-                  title="Pré-remplir instantanément le formulaire avec un exemple concret pour tester"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Tester avec un exemple</span>
-                </button>
-
-                {onExploreProperties && (
-                  <button
-                    onClick={onExploreProperties}
-                    className="px-4 py-4 rounded-2xl bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 font-bold text-xs border border-slate-200 transition-all flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Search className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Catalogue</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Badges de Réassurance Kinimmo */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-6 border-t border-slate-200">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">Audit Foncier</span>
-                    <span className="text-[11px] text-slate-500">Titres vérifiés au cadastre</span>
-                  </div>
-                </div>
-                <div className="flex items-start gap-2.5">
-                  <Clock className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">Gain de Temps</span>
-                    <span className="text-[11px] text-slate-500">Sélection ciblée sous 24-48h</span>
-                  </div>
-                </div>
-                <div className="flex items-start gap-2.5 col-span-2 sm:col-span-1">
-                  <Building2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">Réseau Certifié</span>
-                    <span className="text-[11px] text-slate-500">Accès exclusif inter-agences</span>
-                  </div>
-                </div>
-              </div>
-
             </div>
 
-            {/* Colonne Droite : Fiche de Confiance Lumineuse */}
-            <div className="lg:col-span-4">
-              <div className="p-6 sm:p-7 rounded-3xl bg-white border border-slate-200 text-slate-900 shadow-sm relative space-y-5">
-                <div className="space-y-1">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                    Recherche Personnalisée
-                  </span>
-                  <h3 className="text-lg font-black text-slate-900 pt-2">Comment ça marche ?</h3>
-                </div>
-
-                <div className="space-y-4 text-xs text-slate-600">
-                  <div className="flex items-start gap-3">
-                    <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 font-black flex items-center justify-center shrink-0 text-xs">
-                      1
-                    </span>
-                    <div>
-                      <strong className="text-slate-900 block font-bold mb-0.5">Exprimez votre besoin</strong>
-                      <span>Remplissez vos critères précis dans le formulaire ci-dessous.</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3">
-                    <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 font-black flex items-center justify-center shrink-0 text-xs">
-                      2
-                    </span>
-                    <div>
-                      <strong className="text-slate-900 block font-bold mb-0.5">Audit & Sélection exclusive</strong>
-                      <span>Notre conciergerie active le réseau des agences et promoteurs vérifiés.</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3">
-                    <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 font-black flex items-center justify-center shrink-0 text-xs">
-                      3
-                    </span>
-                    <div>
-                      <strong className="text-slate-900 block font-bold mb-0.5">Visites & Négociation</strong>
-                      <span>Visitez uniquement des biens conformes et bénéficiez de conseils neutres.</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                    <MessageCircle className="w-5 h-5" />
-                  </div>
-                  <div className="text-xs leading-snug">
-                    <span className="font-bold text-slate-900 block">Besoin d'un contact immédiat ?</span>
-                    <a
-                      href={`https://wa.me/${conciergeWhatsAppNumber}?text=${encodeURIComponent('Bonjour Conciergerie Kinimmo, je souhaite un accompagnement pour ma recherche immobilière.')}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-emerald-700 hover:text-emerald-800 font-bold underline transition-colors"
-                    >
-                      Échanger directement sur WhatsApp
-                    </a>
-                  </div>
-                </div>
-
-              </div>
+            {/* 2 onglets principaux */}
+            <div className="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 self-start md:self-auto">
+              <button
+                type="button"
+                onClick={() => setActiveTab('create')}
+                className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  activeTab === 'create'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Nouvelle demande
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('track')}
+                className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  activeTab === 'track'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Suivre un dossier
+              </button>
             </div>
-
           </div>
-
         </div>
       </div>
 
-      {/* 2. CONFIRMATION DE SOUMISSION RÉUSSIE */}
-      {submittedData && (() => {
-        const confRef = submittedData.reference || submittedData.id;
-        const confName = submittedData.client?.nomComplet || submittedData.full_name || 'Client';
-        const confType = submittedData.typeBien || submittedData.property_type || 'Bien immobilier';
-        const confProjet = submittedData.projet || submittedData.project_type || 'Recherche';
-        const confCommune = submittedData.localisation?.commune || submittedData.commune || 'Kinshasa';
-        const confQuartier = submittedData.localisation?.quartier || submittedData.quartier || '';
-        const confBudgetMax = Number(submittedData.budget?.max ?? submittedData.budget_max ?? 0) || 0;
-        const confDevise = submittedData.budget?.devise || submittedData.currency || 'USD';
-        const confPhone = submittedData.client?.telephone || submittedData.phone || '';
-        const formattedBudgetMax = confDevise === 'USD'
-          ? `$${confBudgetMax.toLocaleString()} USD`
-          : `${confBudgetMax.toLocaleString()} ${confDevise}`;
-
-        return (
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-10">
-          <div className="p-8 sm:p-10 rounded-3xl bg-white border-2 border-emerald-500 shadow-sm text-slate-900 space-y-6 text-center animate-in fade-in zoom-in-95 duration-200">
-            
-            <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-sm">
-              <CheckCircle2 className="w-9 h-9" />
-            </div>
-
-            <div className="space-y-2 max-w-xl mx-auto">
-              <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-3.5 py-1 rounded-full border border-emerald-200 inline-block">
-                Dossier Enregistré • Réf : {confRef}
-              </span>
-              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 uppercase">
-                Votre demande a bien été transmise à la Conciergerie Kinimmo !
-              </h2>
-              <p className="text-sm text-slate-600">
-                Merci <strong className="text-slate-900">{confName}</strong>. Un conseiller dédié étudie actuellement votre recherche de <span className="text-emerald-700 font-bold">{confType} ({confProjet})</span> à <span className="text-emerald-700 font-bold">{confCommune}</span>.
-              </p>
-            </div>
-
-            {/* Récapitulatif structuré */}
-            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 text-left grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs font-medium">
-              <div>
-                <span className="text-slate-500 block font-normal">Projet & Type :</span>
-                <span className="text-slate-900 font-bold">{confProjet} • {confType}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 block font-normal">Localisation :</span>
-                <span className="text-slate-900 font-bold">{confCommune} {confQuartier ? `(${confQuartier})` : ''}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 block font-normal">Budget Max :</span>
-                <span className="text-emerald-700 font-mono font-black">{formattedBudgetMax}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 block font-normal">Contact :</span>
-                <span className="text-slate-900 font-bold">{confPhone}</span>
-              </div>
-            </div>
-
-            {/* Actions rapides */}
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-              <a
-                href={`https://wa.me/${conciergeWhatsAppNumber}?text=${encodeURIComponent(
-                  `Bonjour Conciergerie Kinimmo, je viens de soumettre ma demande de recherche n° ${confRef} pour un ${confType} (${confProjet}) à ${confCommune}. Je souhaite échanger avec vous.`
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider shadow-sm flex items-center gap-2 transition-all active:scale-95"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>Accélérer mon dossier sur WhatsApp</span>
-              </a>
-
-              <button
-                onClick={handleResetForm}
-                className="px-5 py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-all cursor-pointer border border-slate-200"
-              >
-                Soumettre une autre demande
-              </button>
-            </div>
-
-            {/* SECTION DE CORRESPONDANCE AUTOMATIQUE AVEC LES ANNONCES KINIMMO */}
-            {submissionMatches.length > 0 && (
-              <div className="pt-8 border-t border-slate-200 space-y-4 text-left">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-50 text-purple-900 border border-purple-200 text-xs font-bold">
-                      <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-                      <span>Correspondance automatique immédiate</span>
-                    </div>
-                    <h3 className="text-xl sm:text-2xl font-black text-slate-900 uppercase">
-                      Biens correspondants trouvés dans notre catalogue
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-600">
-                      Notre système a instantanément scanné les propriétés disponibles et identifié les biens les plus pertinents selon vos critères :
+      {/* Contenu principal */}
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8">
+        {/* ============================================================ */}
+        {/* ONGLET 1 : NOUVELLE DEMANDE                                  */}
+        {/* ============================================================ */}
+        {activeTab === 'create' && (
+          <div className="space-y-6">
+            {submittedDossier ? (
+              /* Écran de confirmation serveur réelle */
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 sm:p-8 max-w-2xl mx-auto space-y-6">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      Demande enregistrée avec succès
+                    </h2>
+                    <p className="text-sm text-slate-600 mt-1">
+                      Conservez votre numéro de suivi pour consulter l’avancement et valider les biens proposés.
                     </p>
                   </div>
                 </div>
 
-                {/* Grille des biens correspondants classés par score décroissant */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
-                  {submissionMatches.filter((m) => m && m.property).slice(0, 6).map((match, idx) => {
-                    const prop = match.property;
-                    const propPrice = Number(prop.price) || 0;
-                    const propCurrency = prop.currency || 'USD';
-                    const breakdown = match.breakdown || { locationScore: 0, typeScore: 0, budgetScore: 0, bedroomsScore: 0 };
-                    let badgeClass = 'bg-emerald-100 text-emerald-900 border-emerald-300';
-                    if (match.score < 50) {
-                      badgeClass = 'bg-amber-100 text-amber-900 border-amber-300';
-                    } else if (match.score < 80) {
-                      badgeClass = 'bg-blue-100 text-blue-900 border-blue-300';
-                    }
-
-                    return (
-                      <div
-                        key={prop.id}
-                        className="bg-white rounded-3xl border border-slate-200 hover:border-purple-300 transition-all p-4 space-y-3 flex flex-col justify-between shadow-xs group"
-                      >
-                        <div className="space-y-3">
-                          {/* Image & Score Badge */}
-                          <div className="relative rounded-2xl overflow-hidden aspect-video bg-slate-100">
-                            <img
-                              src={(Array.isArray(prop.images) && prop.images[0]) || 'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=600'}
-                              alt={prop.title || 'Bien immobilier Kinimmo'}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                              <span className="w-6 h-6 rounded-full bg-slate-900/80 text-white flex items-center justify-center text-xs font-black">
-                                #{idx + 1}
-                              </span>
-                            </div>
-                            <div className="absolute top-2.5 right-2.5">
-                              <span className={`px-2.5 py-1 rounded-xl text-xs font-black border flex items-center gap-1 shadow-sm ${badgeClass}`}>
-                                <Sparkles className="w-3 h-3 text-purple-600" />
-                                <span>{match.score}% Pertinence</span>
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Titre & Localisation */}
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
-                              <span className="uppercase text-[10px] text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md font-bold">
-                                {prop.type || 'Bien'}
-                              </span>
-                              <span className="flex items-center gap-1">
-                                <MapPin className="w-3 h-3 text-emerald-600" />
-                                <span>{prop.commune || 'Kinshasa'}</span>
-                              </span>
-                            </div>
-
-                            <h4 className="text-sm font-bold text-slate-900 line-clamp-2 leading-snug">
-                              {prop.title || 'Bien immobilier à Kinshasa'}
-                            </h4>
-
-                            <div className="text-base font-mono font-black text-emerald-700 pt-1">
-                              {propPrice.toLocaleString()} {propCurrency}
-                              {prop.period ? <span className="text-xs text-slate-500 font-normal"> / {prop.period}</span> : ''}
-                            </div>
-                          </div>
-
-                          {/* Chips des points attribués (+30, +20, +25, +15, +10) */}
-                          <div className="flex flex-wrap gap-1 text-[10px] font-bold">
-                            {breakdown.locationScore > 0 && (
-                              <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                📍 Loc +{breakdown.locationScore}
-                              </span>
-                            )}
-                            {breakdown.typeScore > 0 && (
-                              <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200">
-                                🏠 Type +{breakdown.typeScore}
-                              </span>
-                            )}
-                            {breakdown.budgetScore > 0 && (
-                              <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-800 border border-purple-200">
-                                💰 Budget +{breakdown.budgetScore}
-                              </span>
-                            )}
-                            {breakdown.bedroomsScore > 0 && (
-                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">
-                                🛏️ {prop.bedrooms || 0} ch.
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Bouton de contact pour ce bien */}
-                        <div className="pt-2 border-t border-slate-100">
-                          <a
-                            href={`https://wa.me/${conciergeWhatsAppNumber}?text=${encodeURIComponent(
-                              `Bonjour Conciergerie Kinimmo, suite à ma demande n° ${confRef}, je souhaite visiter ce bien suggéré par votre système (${match.score}% de correspondance) :\n\n🏡 *${prop.title || 'Bien Kinimmo'}*\n📍 ${prop.commune || 'Kinshasa'}\n💵 ${propPrice} ${propCurrency}`
-                            )}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs"
-                          >
-                            <Calendar className="w-3.5 h-3.5" />
-                            <span>Demander une visite pour ce bien</span>
-                          </a>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-          </div>
-        </div>
-        );
-      })()}
-
-      {/* 3. FORMULAIRE DE DEMANDE COMPLET (Design Clair Kinimmo) */}
-      {!submittedData && (
-        <div ref={formRef} className="max-w-4xl mx-auto px-4 sm:px-6 pt-10">
-          
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 sm:p-10 shadow-sm space-y-8 relative">
-            
-            {/* En-tête formulaire */}
-            <div className="border-b border-slate-200 pb-6 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-emerald-700 text-xs font-bold uppercase tracking-wider">
-                  <Compass className="w-4 h-4" />
-                  <span>Formulaire Officiel de Demande de Recherche</span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleLoadSamplePreview}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
-                    title="Pré-remplir automatiquement tous les champs avec un exemple de demande concrète"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Charger un exemple (Aperçu direct)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowProcessPreviewModal(true)}
-                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer border border-slate-200"
-                    title="Découvrir les étapes de l'accompagnement"
-                  >
-                    <Eye className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Aperçu de la démarche</span>
-                  </button>
-                </div>
-              </div>
-
-              <h2 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight">
-                Définissez votre bien idéal
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500">
-                Complétez les critères ci-dessous. Toutes les données sont rigoureusement validées pour vous garantir un accompagnement réactif et sur-mesure.
-              </p>
-
-              {isPreviewModeActive && (
-                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span><strong>Aperçu actif :</strong> Tous les champs ont été pré-remplis avec un exemple réaliste (Achat Villa 4 chambres à Ngaliema Macampagne).</span>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Numéro de suivi
+                    </span>
+                    <span className="text-xl sm:text-2xl font-mono font-extrabold text-slate-900 tabular-nums">
+                      {submittedDossier.reference}
+                    </span>
                   </div>
                   <button
                     type="button"
-                    onClick={handleResetForm}
-                    className="text-xs font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer ml-2 shrink-0"
+                    onClick={() => handleCopyReference(submittedDossier.reference || '')}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
                   >
-                    Effacer l'exemple
+                    {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedRef ? 'Copié' : 'Copier le numéro'}</span>
                   </button>
                 </div>
-              )}
-            </div>
 
-            {/* Alerte d'erreur globale serveur */}
-            {serverError && (
-              <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold block">Erreur de validation :</span>
-                  <span>{serverError}</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600 bg-slate-50/70 rounded-xl p-4 border border-slate-200/80">
+                  <div>
+                    <span className="text-slate-500 block">Service demandé</span>
+                    <strong className="text-slate-900">{submittedDossier.service_type}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Téléphone associé</span>
+                    <strong className="text-slate-900 tabular-nums">{submittedDossier.phone}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Commune</span>
+                    <strong className="text-slate-900">{submittedDossier.commune}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Budget indiqué</span>
+                    <strong className="text-slate-900 tabular-nums">
+                      {Number(submittedDossier.budget_max || 0).toLocaleString('fr-FR')} {submittedDossier.currency}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleOpenTrackedFromConfirmation}
+                    className="flex-1 min-h-[46px] px-5 py-3 rounded-xl bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>Suivre ma demande maintenant</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubmittedDossier(null);
+                      setDescription('');
+                      setBudgetMax('');
+                    }}
+                    className="min-h-[46px] px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                  >
+                    Nouvelle demande
+                  </button>
                 </div>
               </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="space-y-8">
-              
-              {/* SECTION 1 : PROJET */}
-              <div id="field-projet" className="space-y-3">
-                <label className="text-xs font-bold uppercase text-slate-700 tracking-wider flex items-center justify-between">
-                  <span>1. Quel est votre projet ? <span className="text-emerald-600">*</span></span>
-                  {errors.projet && <span className="text-rose-600 text-[11px] font-normal">{errors.projet}</span>}
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                  {CONCIERGERIE_PROJETS.map((item) => {
-                    const isSelected = projet === item;
-                    return (
-                      <button
-                        key={item}
-                        type="button"
-                        onClick={() => setProjet(item)}
-                        className={`p-3 rounded-2xl text-xs font-semibold text-center border transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
-                        }`}
-                      >
-                        {item}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* SECTION 2 : TYPE DE BIEN */}
-              <div id="field-typeBien" className="space-y-3">
-                <label className="text-xs font-bold uppercase text-slate-700 tracking-wider flex items-center justify-between">
-                  <span>2. Type de bien recherché <span className="text-emerald-600">*</span></span>
-                  {errors.typeBien && <span className="text-rose-600 text-[11px] font-normal">{errors.typeBien}</span>}
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                  {CONCIERGERIE_TYPES_BIEN.map((item) => {
-                    const isSelected = typeBien === item;
-                    return (
-                      <button
-                        key={item}
-                        type="button"
-                        onClick={() => setTypeBien(item)}
-                        className={`p-3 rounded-2xl text-xs font-semibold text-center border transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
-                        }`}
-                      >
-                        {item}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* SECTION 3 : LOCALISATION */}
-              <div id="field-commune" className="space-y-3">
-                <label className="text-xs font-bold uppercase text-slate-700 tracking-wider flex items-center justify-between">
-                  <span>3. Localisation à Kinshasa <span className="text-emerald-600">*</span></span>
-                  {(errors.commune || errors['localisation.commune']) && (
-                    <span className="text-rose-600 text-[11px] font-normal">
-                      {errors.commune || errors['localisation.commune']}
+            ) : (
+              /* Formulaire progressif simple */
+              <form onSubmit={handleFormSubmit} noValidate className="space-y-6">
+                {/* Étape 1 : Choix du service (5 services officiels) */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-4">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Étape 1 sur 2
                     </span>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                      Quel service souhaitez-vous ?
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {CONCIERGE_SERVICES_P2.map((svc) => {
+                      const isSelected = selectedService === svc.label;
+                      return (
+                        <button
+                          key={svc.id}
+                          type="button"
+                          onClick={() => setSelectedService(svc.label)}
+                          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                            isSelected
+                              ? 'border-[#1D4ED8] bg-blue-50/70 ring-1 ring-[#1D4ED8]/30'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                              isSelected ? 'bg-[#1D4ED8] text-white' : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {SERVICE_ICONS[svc.id]}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 leading-snug">
+                              {svc.label}
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                              {svc.description}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Étape 2 : Formulaire simple 5 champs */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Étape 2 sur 2
+                    </span>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                      Vos informations essentielles
+                    </h2>
+                  </div>
+
+                  {submitError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl bg-rose-50 border border-rose-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2.5 text-xs text-rose-900">
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>{submitError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={executeSubmit}
+                        disabled={isSubmitting}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSubmitting ? 'animate-spin' : ''}`} />
+                        <span>Réessayer</span>
+                      </button>
+                    </div>
                   )}
-                </label>
-                
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-slate-500 font-semibold block">Commune prioritaire</span>
-                    <div className="relative">
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* 1. Nom complet */}
+                    <div>
+                      <label htmlFor="ccg-fullname" className="block text-xs font-bold text-slate-800 mb-1.5">
+                        Nom complet *
+                      </label>
+                      <input
+                        id="ccg-fullname"
+                        type="text"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Ex : Patrick Kabongo"
+                        className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 ${
+                          fieldErrors.nomComplet
+                            ? 'border-rose-400 focus:ring-rose-200'
+                            : 'border-slate-300 focus:border-[#1D4ED8] focus:ring-blue-100'
+                        }`}
+                      />
+                      {fieldErrors.nomComplet && (
+                        <p className="text-[11px] text-rose-600 mt-1">{fieldErrors.nomComplet}</p>
+                      )}
+                    </div>
+
+                    {/* 2. Téléphone */}
+                    <div>
+                      <label htmlFor="ccg-phone" className="block text-xs font-bold text-slate-800 mb-1.5">
+                        Téléphone / WhatsApp *
+                      </label>
+                      <input
+                        id="ccg-phone"
+                        type="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="Ex : +243 81 234 5678"
+                        className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 tabular-nums ${
+                          fieldErrors.telephone
+                            ? 'border-rose-400 focus:ring-rose-200'
+                            : 'border-slate-300 focus:border-[#1D4ED8] focus:ring-blue-100'
+                        }`}
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Utilisé pour consulter votre suivi en toute confidentialité.
+                      </p>
+                      {fieldErrors.telephone && (
+                        <p className="text-[11px] text-rose-600 mt-1">{fieldErrors.telephone}</p>
+                      )}
+                    </div>
+
+                    {/* 3. Commune */}
+                    <div>
+                      <label htmlFor="ccg-commune" className="block text-xs font-bold text-slate-800 mb-1.5">
+                        Commune concernée *
+                      </label>
                       <select
-                        aria-label="Commune prioritaire"
+                        id="ccg-commune"
                         value={commune}
                         onChange={(e) => setCommune(e.target.value)}
-                        className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 font-semibold focus:outline-none focus:border-emerald-600 focus:bg-white"
+                        className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 ${
+                          fieldErrors.commune
+                            ? 'border-rose-400 focus:ring-rose-200'
+                            : 'border-slate-300 focus:border-[#1D4ED8] focus:ring-blue-100'
+                        }`}
                       >
                         {KINSHASA_COMMUNES.map((c) => (
                           <option key={c} value={c}>
@@ -833,497 +670,706 @@ export const ConciergeriePage: React.FC<ConciergeriePageProps> = ({
                           </option>
                         ))}
                       </select>
+                      {fieldErrors.commune && (
+                        <p className="text-[11px] text-rose-600 mt-1">{fieldErrors.commune}</p>
+                      )}
                     </div>
-                  </div>
 
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-slate-500 font-semibold block">Quartier ou Avenue (Optionnel)</span>
-                    <input
-                      type="text"
-                      value={quartier}
-                      onChange={(e) => setQuartier(e.target.value)}
-                      placeholder="Ex: Macampagne, Golf, Socimat, Quartier Révolution..."
-                      className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white placeholder-slate-400"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* SECTION 4 : BUDGET */}
-              <div id="field-budgetMax" className="space-y-3">
-                <label className="text-xs font-bold uppercase text-slate-700 tracking-wider flex items-center justify-between">
-                  <span>4. Budget & Devise <span className="text-emerald-600">*</span></span>
-                  {(errors.budgetMax || errors['budget.max'] || errors.budgetMin) && (
-                    <span className="text-rose-600 text-[11px] font-normal">
-                      {errors.budgetMax || errors['budget.max'] || errors.budgetMin}
-                    </span>
-                  )}
-                </label>
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                  <div className="sm:col-span-5 space-y-1">
-                    <span className="text-[11px] text-slate-500 block">Budget minimum (optionnel)</span>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min="0"
-                        value={budgetMin}
-                        onChange={(e) => setBudgetMin(e.target.value)}
-                        placeholder="Ex: 50000"
-                        className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white font-mono font-semibold"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="sm:col-span-5 space-y-1">
-                    <span className="text-[11px] text-slate-500 block">
-                      Budget maximum <span className="text-emerald-600 font-bold">*</span>
-                    </span>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min="1"
-                        required
-                        value={budgetMax}
-                        onChange={(e) => setBudgetMax(e.target.value)}
-                        placeholder="Ex: 250000"
-                        className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white font-mono font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="sm:col-span-2 space-y-1">
-                    <span className="text-[11px] text-slate-500 block">Devise</span>
-                    <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 h-11 items-center">
-                      <button
-                        type="button"
-                        onClick={() => setDevise('USD')}
-                        className={`flex-1 h-full rounded-lg text-xs font-bold transition-all ${
-                          devise === 'USD'
-                            ? 'bg-emerald-600 text-white shadow-sm'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        USD
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDevise('CDF')}
-                        className={`flex-1 h-full rounded-lg text-xs font-bold transition-all ${
-                          devise === 'CDF'
-                            ? 'bg-emerald-600 text-white shadow-sm'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        CDF
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* SECTION 5 : CARACTÉRISTIQUES */}
-              <div className="space-y-4">
-                <label className="text-xs font-bold uppercase text-slate-700 tracking-wider block">
-                  5. Caractéristiques souhaitées
-                </label>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="space-y-1">
-                    <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                      <BedDouble className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Chambres</span>
-                    </span>
-                    <select
-                      aria-label="Nombre de chambres souhaitées"
-                      value={chambres}
-                      onChange={(e) => setChambres(e.target.value)}
-                      className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 font-semibold focus:outline-none focus:border-emerald-600 focus:bg-white"
-                    >
-                      <option value="">Indifférent</option>
-                      <option value="1">1 chambre</option>
-                      <option value="2">2 chambres</option>
-                      <option value="3">3 chambres</option>
-                      <option value="4">4 chambres</option>
-                      <option value="5">5+ chambres</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                      <Bath className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Salles de bain</span>
-                    </span>
-                    <select
-                      aria-label="Nombre de salles de bain souhaitées"
-                      value={sallesDeBain}
-                      onChange={(e) => setSallesDeBain(e.target.value)}
-                      className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 font-semibold focus:outline-none focus:border-emerald-600 focus:bg-white"
-                    >
-                      <option value="">Indifférent</option>
-                      <option value="1">1 salle de bain</option>
-                      <option value="2">2 salles de bain</option>
-                      <option value="3">3 salles de bain</option>
-                      <option value="4">4+ salles de bain</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                      <Car className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Parking</span>
-                    </span>
-                    <div className="grid grid-cols-2 gap-1.5 h-10">
-                      <button
-                        type="button"
-                        onClick={() => setParking(true)}
-                        className={`rounded-xl text-xs font-bold transition-all border ${
-                          parking
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        Oui
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setParking(false)}
-                        className={`rounded-xl text-xs font-bold transition-all border ${
-                          !parking
-                            ? 'bg-slate-800 text-white border-slate-800'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        Non
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                      <Armchair className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Meublé</span>
-                    </span>
-                    <div className="grid grid-cols-2 gap-1.5 h-10">
-                      <button
-                        type="button"
-                        onClick={() => setMeuble(true)}
-                        className={`rounded-xl text-xs font-bold transition-all border ${
-                          meuble
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        Oui
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMeuble(false)}
-                        className={`rounded-xl text-xs font-bold transition-all border ${
-                          !meuble
-                            ? 'bg-slate-800 text-white border-slate-800'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        Non
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* SECTION 6 : SERVICES DEMANDÉS */}
-              <div id="field-services" className="space-y-3">
-                <label className="text-xs font-bold uppercase text-slate-700 tracking-wider flex items-center justify-between">
-                  <span>6. Services demandés (Cases à cocher) <span className="text-emerald-600">*</span></span>
-                  {errors.services && (
-                    <span className="text-rose-600 text-[11px] font-normal">{errors.services}</span>
-                  )}
-                </label>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {CONCIERGERIE_SERVICES.map((s) => {
-                    const isChecked = services.includes(s);
-                    return (
-                      <div
-                        key={s}
-                        onClick={() => handleToggleService(s)}
-                        className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center gap-3 ${
-                          isChecked
-                            ? 'bg-emerald-50/70 border-emerald-500 text-slate-900 shadow-xs'
-                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
-                          isChecked ? 'bg-emerald-600 text-white' : 'border border-slate-300 bg-white'
-                        }`}>
-                          {isChecked ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5 text-transparent" />}
+                    {/* 4. Budget + Devise */}
+                    <div>
+                      <label htmlFor="ccg-budget" className="block text-xs font-bold text-slate-800 mb-1.5">
+                        Budget ({currency}) *
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          id="ccg-budget"
+                          type="number"
+                          min="1"
+                          value={budgetMax}
+                          onChange={(e) => setBudgetMax(e.target.value)}
+                          placeholder={activeServiceOption.budgetHintUsd}
+                          className={`flex-1 min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 tabular-nums ${
+                            fieldErrors.budgetMax
+                              ? 'border-rose-400 focus:ring-rose-200'
+                              : 'border-slate-300 focus:border-[#1D4ED8] focus:ring-blue-100'
+                          }`}
+                        />
+                        <div className="inline-flex rounded-xl border border-slate-300 bg-slate-50 p-1 shrink-0">
+                          {(['USD', 'CDF'] as const).map((curr) => (
+                            <button
+                              key={curr}
+                              type="button"
+                              onClick={() => setCurrency(curr)}
+                              className={`px-3 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                                currency === curr ? 'bg-[#1D4ED8] text-white' : 'text-slate-700 hover:bg-slate-200/70'
+                              }`}
+                            >
+                              {curr}
+                            </button>
+                          ))}
                         </div>
-                        <span className="text-xs font-semibold leading-snug">{s}</span>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* SECTION 7 : INFORMATIONS DU CLIENT */}
-              <div className="space-y-4 pt-4 border-t border-slate-200">
-                <div className="space-y-1">
-                  <h3 className="text-xs font-bold uppercase text-slate-700 tracking-wider">
-                    7. Vos coordonnées de contact
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    Ces informations restent strictement confidentielles et ne sont transmises qu'au conseiller en charge de votre dossier.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* Nom complet */}
-                  <div id="field-nomComplet" className="space-y-1">
-                    <label className="text-[11px] text-slate-600 font-semibold block">
-                      Nom complet <span className="text-emerald-600 font-bold">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={nomComplet}
-                      onChange={(e) => setNomComplet(e.target.value)}
-                      placeholder="Ex: Kalu Mukendi"
-                      className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
-                    />
-                    {errors.nomComplet && <p className="text-rose-600 text-[10px]">{errors.nomComplet}</p>}
+                      {fieldErrors.budgetMax && (
+                        <p className="text-[11px] text-rose-600 mt-1">{fieldErrors.budgetMax}</p>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Téléphone */}
-                  <div id="field-telephone" className="space-y-1">
-                    <label className="text-[11px] text-slate-600 font-semibold block">
-                      Téléphone principal <span className="text-emerald-600 font-bold">*</span>
+                  {/* 5. Description */}
+                  <div>
+                    <label htmlFor="ccg-description" className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Description de votre besoin *
                     </label>
-                    <input
-                      type="tel"
-                      required
-                      value={telephone}
-                      onChange={(e) => setTelephone(e.target.value)}
-                      placeholder="Ex: +243 82 123 4567"
-                      className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
+                    <textarea
+                      id="ccg-description"
+                      rows={3}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder={
+                        isSearchService
+                          ? 'Ex : Je cherche un appartement meublé de 3 chambres à louer à Gombe avec groupe électrogène et parking.'
+                          : 'Précisez le bien, la date souhaitée ou les documents à vérifier...'
+                      }
+                      className={`w-full px-3.5 py-2.5 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 ${
+                        fieldErrors.message
+                          ? 'border-rose-400 focus:ring-rose-200'
+                          : 'border-slate-300 focus:border-[#1D4ED8] focus:ring-blue-100'
+                      }`}
                     />
-                    {errors.telephone && <p className="text-rose-600 text-[10px]">{errors.telephone}</p>}
+                    {fieldErrors.message && (
+                      <p className="text-[11px] text-rose-600 mt-1">{fieldErrors.message}</p>
+                    )}
                   </div>
 
-                  {/* WhatsApp */}
-                  <div id="field-whatsapp" className="space-y-1">
-                    <label className="text-[11px] text-slate-600 font-semibold block">
-                      Numéro WhatsApp (Optionnel)
-                    </label>
-                    <input
-                      type="tel"
-                      value={whatsapp}
-                      onChange={(e) => setWhatsapp(e.target.value)}
-                      placeholder="Ex: +243 82 123 4567"
-                      className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
-                    />
-                  </div>
+                  {/* Critères optionnels uniquement pour Recherche de bien sur mesure */}
+                  {isSearchService && (
+                    <div className="pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setShowOptionalCriteria((v) => !v)}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1D4ED8] hover:text-blue-800 cursor-pointer"
+                      >
+                        {showOptionalCriteria ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                        <span>
+                          {showOptionalCriteria
+                            ? 'Masquer les critères optionnels'
+                            : 'Ajouter des critères optionnels (projet, type, chambres, quartier)'}
+                        </span>
+                      </button>
 
-                  {/* E-mail */}
-                  <div id="field-email" className="space-y-1">
-                    <label className="text-[11px] text-slate-600 font-semibold block">
-                      Adresse e-mail <span className="text-emerald-600 font-bold">*</span>
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Ex: contact@exemple.cd"
-                      className="w-full h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
-                    />
-                    {errors.email && <p className="text-rose-600 text-[10px]">{errors.email}</p>}
-                  </div>
-                </div>
+                      {showOptionalCriteria && (
+                        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 rounded-xl p-4 border border-slate-200/80">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Projet (optionnel)
+                            </label>
+                            <select
+                              value={projet}
+                              onChange={(e) => setProjet(e.target.value as any)}
+                              className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                            >
+                              <option value="">Déduit de la description</option>
+                              {CONCIERGERIE_PROJETS.map((p) => (
+                                <option key={p} value={p}>
+                                  {p}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                {/* Message supplémentaire */}
-                <div id="field-message" className="space-y-1 pt-1">
-                  <label className="text-[11px] text-slate-600 font-semibold block">
-                    Message supplémentaire / Précisions particulières
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Décrivez vos exigences particulières (proximité écoles, vue sur le fleuve, groupe électrogène obligatoire, délai souhaité d'emménagement...)"
-                    className="w-full p-3.5 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white resize-none"
-                  />
-                  {errors.message && <p className="text-rose-600 text-[10px]">{errors.message}</p>}
-                </div>
-              </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Type de bien (optionnel)
+                            </label>
+                            <select
+                              value={typeBien}
+                              onChange={(e) => setTypeBien(e.target.value as any)}
+                              className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                            >
+                              <option value="">Déduit de la description</option>
+                              {CONCIERGERIE_TYPES_BIEN.map((t) => (
+                                <option key={t} value={t}>
+                                  {t}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-              {/* BOUTON D'ENVOI */}
-              <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-4">
-                <div className="text-xs text-slate-500 flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Validation chiffrée • Confidentialité totale garantie par Kinimmo.</span>
-                </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Chambres min. (optionnel)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="20"
+                              value={chambres}
+                              onChange={(e) => setChambres(e.target.value)}
+                              placeholder="Ex : 3"
+                              className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                            />
+                          </div>
 
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full sm:w-auto px-8 py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm uppercase tracking-wider shadow-sm transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50 active:scale-95"
-                >
-                  {isSubmitting ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Vérification & Transmission...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      <span>Transmettre ma demande à Kinimmo</span>
-                    </>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Quartier (optionnel)
+                            </label>
+                            <input
+                              type="text"
+                              value={quartier}
+                              onChange={(e) => setQuartier(e.target.value)}
+                              placeholder="Ex : Socimat, Macampagne"
+                              className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
-                </button>
-              </div>
 
-            </form>
-
-          </div>
-
-        </div>
-      )}
-
-      {/* 4. MODALE INTERACTIVE D'APERÇU DU PROCESSUS CONCIERGERIE (Design Clair) */}
-      {showProcessPreviewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="relative w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-2xl text-slate-900 space-y-6">
-            
-            {/* Header Modale */}
-            <div className="flex items-start justify-between border-b border-slate-200 pb-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 animate-pulse" />
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-emerald-700">
-                    Aperçu Détaillé du Service Kinimmo
-                  </span>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                    <p className="text-xs text-slate-500">
+                      Un numéro de suivi personnel vous est remis immédiatement après validation serveur.
+                    </p>
+                    <button
+                      type="submit"
+                      disabled={isSubmitting}
+                      className="min-h-[46px] px-6 py-3 rounded-xl bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-bold tracking-wide inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {isSubmitting ? (
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      <span>{isSubmitting ? 'Envoi en cours...' : 'Envoyer ma demande'}</span>
+                    </button>
+                  </div>
                 </div>
-                <h3 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight">
-                  Comment fonctionne la Conciergerie ?
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Un accompagnement clé-en-main de la définition de vos critères jusqu'à la remise des clés.
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* ONGLET 2 : SUIVI PAR NUMÉRO + TÉLÉPHONE                      */}
+        {/* ============================================================ */}
+        {activeTab === 'track' && (
+          <div className="space-y-6">
+            {/* Formulaire d'identification du dossier */}
+            <form
+              onSubmit={handleTrackSubmit}
+              className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-4"
+            >
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                  Consulter le suivi de ma demande
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Entrez votre numéro de suivi (ex : KIN-CCG-2026-1234) et le téléphone utilisé lors de la demande.
                 </p>
               </div>
 
-              <button
-                onClick={() => setShowProcessPreviewModal(false)}
-                className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-all cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Étapes détaillées */}
-            <div className="space-y-3.5 text-xs">
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-start gap-3.5">
-                <div className="w-7 h-7 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 font-black">
-                  1
+              {myRequests.length > 0 && (
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-200/80 space-y-2">
+                  <span className="text-[11px] font-bold text-slate-600 block">
+                    Vos demandes récentes
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {myRequests.slice(0, 4).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          const refVal = item.reference || '';
+                          const phoneVal = item.phone || trackPhone || '';
+                          setTrackRef(refVal);
+                          setTrackPhone(phoneVal);
+                          executeTrackLookup(refVal, phoneVal);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 text-xs font-semibold text-slate-800 cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <span className="font-mono font-bold text-[#1D4ED8]">{item.reference}</span>
+                        <span className="text-slate-400">·</span>
+                        <span>{getConciergeStatusMeta(item.status).label}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <h4 className="text-xs font-bold uppercase text-slate-900">
-                    Prise en charge & Cadrage Express (sous 2 à 4h)
-                  </h4>
-                  <p className="text-slate-600 leading-relaxed">
-                    Dès soumission de votre formulaire, votre demande de recherche est immédiatement prise en charge. Votre conseiller dédié vous contacte par téléphone ou WhatsApp pour affiner vos impératifs (communes, budget, standing, mode de paiement).
-                  </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="track-ref" className="block text-xs font-bold text-slate-700 mb-1">
+                    Numéro de suivi *
+                  </label>
+                  <input
+                    id="track-ref"
+                    type="text"
+                    value={trackRef}
+                    onChange={(e) => setTrackRef(e.target.value.toUpperCase())}
+                    placeholder="KIN-CCG-2026-XXXX"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm font-mono uppercase bg-white focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="track-phone" className="block text-xs font-bold text-slate-700 mb-1">
+                    Téléphone *
+                  </label>
+                  <input
+                    id="track-phone"
+                    type="tel"
+                    value={trackPhone}
+                    onChange={(e) => setTrackPhone(e.target.value)}
+                    placeholder="+243 81 234 5678"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm tabular-nums bg-white focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    disabled={isTracking}
+                    className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    {isTracking ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Search className="w-4 h-4" />
+                    )}
+                    <span>{isTracking ? 'Recherche...' : 'Consulter'}</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-start gap-3.5">
-                <div className="w-7 h-7 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 font-black">
-                  2
+              {trackError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-900"
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{trackError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => executeTrackLookup()}
+                    className="px-3 py-1.5 rounded-lg bg-rose-700 text-white font-bold text-xs cursor-pointer self-start sm:self-auto"
+                  >
+                    Réessayer
+                  </button>
                 </div>
-                <div className="space-y-1">
-                  <h4 className="text-xs font-bold uppercase text-slate-900">
-                    Activation du Réseau Off-Market & Agences Partenaires (24-48h)
-                  </h4>
-                  <p className="text-slate-600 leading-relaxed">
-                    Kinimmo mobilise en priorité les biens exclusifs non publiés sur internet, le réseau des agences agréées de Kinshasa et les propriétaires directs sans que vous n'ayez à passer des dizaines de coups de fil.
-                  </p>
+              )}
+            </form>
+
+            {/* Vue dossier chargé */}
+            {trackedDossier && (
+              <div className="space-y-6">
+                {/* En-tête & Stepper des 5 statuts */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="font-mono font-bold text-slate-900">
+                          {trackedDossier.reference}
+                        </span>
+                        <span>·</span>
+                        <span>{trackedDossier.service_type}</span>
+                        <span>·</span>
+                        <span className="tabular-nums">
+                          {new Date(trackedDossier.created_at || Date.now()).toLocaleDateString('fr-FR')}
+                        </span>
+                      </div>
+                      <h3 className="text-lg font-extrabold text-slate-900 mt-1">
+                        {trackedDossier.commune} · Budget{' '}
+                        <span className="tabular-nums">
+                          {Number(trackedDossier.budget_max || 0).toLocaleString('fr-FR')} {trackedDossier.currency}
+                        </span>
+                      </h3>
+                    </div>
+
+                    <div className="flex flex-col sm:items-end gap-1">
+                      <span
+                        className={`inline-flex items-center px-3 py-1 rounded-lg border text-xs font-bold ${currentTrackedMeta.badgeClass}`}
+                      >
+                        {currentTrackedMeta.label}
+                      </span>
+                      {trackedDossier.assigned_agent_name && (
+                        <span className="text-xs text-slate-600 inline-flex items-center gap-1">
+                          <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Conseiller : {trackedDossier.assigned_agent_name}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Barre de progression des statuts */}
+                  {currentTrackedStatus === 'annulee' ? (
+                    <div className="rounded-xl bg-slate-100 border border-slate-200 p-3.5 text-xs text-slate-700">
+                      Cette demande est actuellement marquée comme <strong>Annulée</strong>. Vous pouvez créer une nouvelle demande à tout moment.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {statusSteps.map((step) => {
+                        const isReached = currentTrackedMeta.stepIndex >= step.stepIndex;
+                        const isCurrent = currentTrackedMeta.key === step.key;
+                        return (
+                          <div
+                            key={step.key}
+                            className={`rounded-xl p-3 border text-xs transition-colors ${
+                              isCurrent
+                                ? 'bg-blue-50 border-[#1D4ED8] text-slate-900'
+                                : isReached
+                                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                                : 'bg-slate-50 border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between font-bold">
+                              <span>{step.label}</span>
+                              {isReached && <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+                            </div>
+                            <p className="text-[11px] opacity-80 mt-0.5 leading-snug">{step.description}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {trackedDossier.description && (
+                    <div className="text-xs text-slate-600 bg-slate-50 rounded-xl p-3.5 border border-slate-200/70">
+                      <span className="font-bold text-slate-800 block mb-0.5">Votre description initiale</span>
+                      {trackedDossier.description}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section Propositions de biens */}
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <Building2 className="w-4 h-4 text-[#1D4ED8]" />
+                        <span>Biens proposés par votre conseiller</span>
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Acceptez les biens qui vous intéressent pour organiser une visite, ou refusez ceux qui ne conviennent pas.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => executeTrackLookup()}
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isTracking ? 'animate-spin' : ''}`} />
+                      <span>Actualiser</span>
+                    </button>
+                  </div>
+
+                  {proposalError && (
+                    <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-900 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>{proposalError}</span>
+                    </div>
+                  )}
+
+                  {!trackedDossier.proposals || trackedDossier.proposals.length === 0 ? (
+                    <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-5 text-center space-y-2">
+                      <p className="text-xs text-slate-600">
+                        Aucune proposition envoyée pour le moment. Notre équipe sélectionne et vérifie les options adaptées avant de vous les transmettre.
+                      </p>
+                      {onExploreProperties && (
+                        <button
+                          type="button"
+                          onClick={onExploreProperties}
+                          className="text-xs font-bold text-[#1D4ED8] hover:underline cursor-pointer"
+                        >
+                          Parcourir le catalogue public en attendant
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {trackedDossier.proposals.map((proposal) => {
+                        const prop = proposal.property;
+                        const thumb =
+                          (prop && Array.isArray(prop.images) && prop.images[0]) ||
+                          'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=400';
+                        const isPending = proposal.client_status === 'pending';
+                        const isAccepted = proposal.client_status === 'accepted';
+                        const isBusy = respondingPropId === proposal.property_id;
+
+                        return (
+                          <div
+                            key={proposal.id || proposal.property_id}
+                            className={`rounded-xl border p-4 space-y-3 ${
+                              isAccepted
+                                ? 'border-emerald-300 bg-emerald-50/40'
+                                : proposal.client_status === 'rejected'
+                                ? 'border-slate-200 bg-slate-50/70'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row gap-3.5">
+                              <img
+                                src={thumb}
+                                alt={prop?.title || 'Bien proposé'}
+                                className="w-full sm:w-28 h-36 sm:h-24 rounded-lg object-cover shrink-0 bg-slate-100"
+                              />
+                              <div className="flex-1 min-w-0 space-y-1.5">
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div>
+                                    <h4 className="text-sm font-bold text-slate-900 leading-snug">
+                                      {prop?.title || `Bien #${proposal.property_id}`}
+                                    </h4>
+                                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2 mt-0.5">
+                                      <span className="font-bold text-slate-900 tabular-nums">
+                                        {Number(prop?.price || 0).toLocaleString('fr-FR')} {prop?.currency || 'USD'}
+                                      </span>
+                                      <span>·</span>
+                                      <span className="inline-flex items-center gap-1">
+                                        <MapPin className="w-3 h-3 text-slate-400" />
+                                        {prop?.commune || 'Kinshasa'}
+                                        {prop?.quartier ? `, ${prop.quartier}` : ''}
+                                      </span>
+                                      {proposal.match_score > 0 && (
+                                        <>
+                                          <span>·</span>
+                                          <span className="font-bold text-[#1D4ED8] tabular-nums">
+                                            {proposal.match_score}% compatible
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <span
+                                    className={`text-[11px] font-bold px-2.5 py-1 rounded-md border ${
+                                      isAccepted
+                                        ? 'bg-emerald-100 text-emerald-900 border-emerald-200'
+                                        : proposal.client_status === 'rejected'
+                                        ? 'bg-slate-200 text-slate-700 border-slate-300'
+                                        : 'bg-blue-50 text-blue-800 border-blue-200'
+                                    }`}
+                                  >
+                                    {isAccepted
+                                      ? 'Accepté'
+                                      : proposal.client_status === 'rejected'
+                                      ? 'Refusé'
+                                      : 'En attente de votre avis'}
+                                  </span>
+                                </div>
+
+                                {proposal.match_reasons.length > 0 && (
+                                  <p className="text-[11px] text-slate-500">
+                                    {proposal.match_reasons.join(' · ')}
+                                  </p>
+                                )}
+
+                                {proposal.team_note && (
+                                  <p className="text-xs text-slate-700 bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200/70">
+                                    Note du conseiller : {proposal.team_note}
+                                  </p>
+                                )}
+
+                                {prop && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPropertyPage(prop)}
+                                    className="text-xs font-bold text-[#1D4ED8] hover:underline cursor-pointer inline-flex items-center gap-1"
+                                  >
+                                    <span>Voir la fiche complète du bien</span>
+                                    <ArrowRight className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Actions Accepter / Refuser */}
+                            <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
+                              <input
+                                type="text"
+                                value={proposalComments[proposal.property_id] ?? proposal.client_comment ?? ''}
+                                onChange={(e) =>
+                                  setProposalComments((prev) => ({
+                                    ...prev,
+                                    [proposal.property_id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Commentaire optionnel (ex : disponible samedi matin, trop éloigné...)"
+                                className="flex-1 min-h-[40px] px-3 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:border-[#1D4ED8]"
+                              />
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleRespondProposal(proposal, 'accepted')}
+                                  className={`min-h-[40px] px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                                    isAccepted
+                                      ? 'bg-emerald-700 text-white'
+                                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  }`}
+                                >
+                                  <ThumbsUp className="w-3.5 h-3.5" />
+                                  <span>{isAccepted ? 'Accepté' : 'Accepter'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleRespondProposal(proposal, 'rejected')}
+                                  className={`min-h-[40px] px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 border ${
+                                    proposal.client_status === 'rejected'
+                                      ? 'bg-slate-800 text-white border-slate-800'
+                                      : 'bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border-slate-300'
+                                  }`}
+                                >
+                                  <ThumbsDown className="w-3.5 h-3.5" />
+                                  <span>{isPending ? 'Refuser' : proposal.client_status === 'rejected' ? 'Refusé' : 'Refuser'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Messages & Historique côte à côte */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* Messages */}
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 flex flex-col justify-between space-y-4">
+                    <div className="space-y-3">
+                      <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <MessageSquare className="w-4 h-4 text-[#1D4ED8]" />
+                        <span>Messages avec l’équipe</span>
+                      </h3>
+
+                      <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                        {!trackedDossier.messages || trackedDossier.messages.length === 0 ? (
+                          <p className="text-xs text-slate-500 py-4 text-center bg-slate-50 rounded-xl">
+                            Aucun message pour le moment. Écrivez à votre conseiller ci-dessous.
+                          </p>
+                        ) : (
+                          trackedDossier.messages.map((msg) => {
+                            const isClient = msg.sender_role === 'client';
+                            return (
+                              <div
+                                key={msg.id}
+                                className={`rounded-xl p-3 text-xs ${
+                                  isClient
+                                    ? 'bg-blue-50 border border-blue-200/80 ml-6'
+                                    : 'bg-slate-50 border border-slate-200 mr-6'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 mb-1">
+                                  <strong className="text-slate-900">{msg.sender_name}</strong>
+                                  <span className="text-[10px] text-slate-500 tabular-nums">
+                                    {new Date(msg.created_at).toLocaleString('fr-FR', {
+                                      day: '2-digit',
+                                      month: '2-digit',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                </div>
+                                <p className="text-slate-700 leading-relaxed">{msg.message}</p>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      {msgError && (
+                        <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                          <span>{msgError}</span>
+                          <button
+                            type="button"
+                            onClick={executeSendClientMessage}
+                            className="font-bold underline cursor-pointer shrink-0"
+                          >
+                            Réessayer
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={clientMessage}
+                          onChange={(e) => setClientMessage(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault();
+                              executeSendClientMessage();
+                            }
+                          }}
+                          placeholder="Écrire un message à votre conseiller..."
+                          className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-slate-300 text-xs bg-white focus:outline-none focus:border-[#1D4ED8]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSendingMsg || !clientMessage.trim()}
+                          onClick={executeSendClientMessage}
+                          className="min-h-[42px] px-4 rounded-xl bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Envoyer</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Historique chronologique */}
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-3">
+                    <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <History className="w-4 h-4 text-slate-700" />
+                      <span>Historique du dossier</span>
+                    </h3>
+
+                    {!trackedDossier.history || trackedDossier.history.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-4 text-center bg-slate-50 rounded-xl">
+                        Création enregistrée le{' '}
+                        {new Date(trackedDossier.created_at || Date.now()).toLocaleDateString('fr-FR')}.
+                      </p>
+                    ) : (
+                      <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                        {trackedDossier.history.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-start justify-between gap-3 pb-2.5 border-b border-slate-100 last:border-b-0 text-xs"
+                          >
+                            <div>
+                              <div className="font-bold text-slate-900">{item.label}</div>
+                              {item.details && <p className="text-slate-600 mt-0.5">{item.details}</p>}
+                              {item.actor_name && (
+                                <span className="text-[11px] text-slate-400">{item.actor_name}</span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                              {new Date(item.created_at).toLocaleString('fr-FR', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-start gap-3.5">
-                <div className="w-7 h-7 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 font-black">
-                  3
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-xs font-bold uppercase text-slate-900">
-                    Audit Foncier Cadastral & Titres de Propriété
-                  </h4>
-                  <p className="text-slate-600 leading-relaxed">
-                    Avant même votre visite, la Conciergerie vérifie la validité des documents officiels (certificat d'enregistrement, extrait cadastral, procuration, absence de litiges au tribunal).
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-start gap-3.5">
-                <div className="w-7 h-7 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 font-black">
-                  4
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-xs font-bold uppercase text-slate-900">
-                    Planning de Visites Optimisé & Groupé
-                  </h4>
-                  <p className="text-slate-600 leading-relaxed">
-                    Nous organisons votre parcours de visites aux créneaux qui vous conviennent, avec itinéraire sécurisé pour vous éviter les embouteillages de Kinshasa.
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-start gap-3.5">
-                <div className="w-7 h-7 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 font-black">
-                  5
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-xs font-bold uppercase text-slate-900">
-                    Négociation Neutre & Signature Notariée
-                  </h4>
-                  <p className="text-slate-600 leading-relaxed">
-                    Nous négocions pour vous le prix le plus juste selon les référentiels du marché kinois et vous accompagnons lors de la signature du bail ou de l'acte notarié de vente.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Actions dans la modale */}
-            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowProcessPreviewModal(false);
-                  handleLoadSamplePreview();
-                }}
-                className="w-full sm:w-auto px-5 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all border border-slate-200"
-              >
-                <Sparkles className="w-4 h-4 text-emerald-600" />
-                <span>Tester avec un exemple de demande</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowProcessPreviewModal(false);
-                  handleScrollToForm();
-                }}
-                className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm active:scale-95"
-              >
-                <span>Remplir ma propre demande</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-
+            )}
           </div>
-        </div>
-      )}
-
+        )}
+      </div>
     </div>
   );
 };

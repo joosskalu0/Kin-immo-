@@ -18,12 +18,14 @@
     "test:isolation": "tsx --test tests/isolation/orgIsolation.test.ts",
     "test:security": "tsx --test tests/security/security.test.ts",
     "test:e2e": "tsx --test tests/e2e/journeys360.test.ts",
+    "test:e2e:auth": "tsx --test tests/e2e/authState.test.ts",
     "test:perf": "tsx --test tests/perf/budgetA11yLighthouse.test.ts",
-    "test:all": "npm run test:unit && npm run test:concordance && npm run test:api && npm run test:isolation && npm run test:security && npm run build && npm run test:e2e && npm run test:perf"
+    "test:all": "npm run test:unit && npm run test:concordance && npm run test:api && npm run test:isolation && npm run test:security && npm run build && npm run test:e2e && npm run test:e2e:auth && npm run test:perf"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.1.14",
+    "@tanstack/react-query": "^5.108.5",
     "@types/cors": "^2.8.19",
     "@types/leaflet": "^1.9.22",
     "@types/nodemailer": "^8.0.2",

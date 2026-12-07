@@ -101,11 +101,11 @@ import {
   deleteAgencyFromFirestore,
   subscribeToPricingConfig,
   savePricingConfigToFirestore,
-  listenToAuthChanges,
   logOutFromFirebase
 } from '../lib/kinimmoStore';
 import { mysqlApi } from '../services/mysqlApi';
 import { purgeLegacyAuthStorage } from '../services/secureFetch';
+import { useAuth } from './AuthContext';
 import { getAdminCredentials, saveAdminCredentials } from '../lib/adminCredentials';
 import { parsePropertyIdFromUrl, resolvePropertyBySlugOrId, updateBrowserUrlForProperty } from '../utils/shareUtils';
 import { dispatchAppNavigate } from '../utils/navigation';
@@ -120,10 +120,10 @@ interface AppContextType {
   t: (key: string) => string;
 
   user: User | null;
-  setUser: (user: User | null) => void;
+  setUser: React.Dispatch<React.SetStateAction<User | null>>;
   deleteUser: (id: string) => void;
   allUsers: User[];
-  logOut: () => Promise<void>;
+  logOut: (options?: { redirectTo?: string }) => Promise<void>;
   saveUserProfile: (payload: Partial<User>) => Promise<{ success: boolean; message?: string; user?: User }>;
   saveAgentProfile: (payload: Record<string, any>) => Promise<{ success: boolean; message?: string; agent?: Agent; user?: User }>;
   saveAgencyProfile: (agencyId: string, payload: Record<string, any>) => Promise<{ success: boolean; message?: string; agency?: Agency }>;
@@ -432,7 +432,15 @@ const getInitialHeroSlides = (): ArchitecturalSlide[] => {
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguage] = useState<LanguageCode>('fr');
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
-  const [user, setUser] = useState<User | null>(null);
+  const { user, setAuthenticatedUser, logout: authLogout } = useAuth();
+
+  const setUser: React.Dispatch<React.SetStateAction<User | null>> = useCallback(
+    (next) => {
+      const resolved = typeof next === 'function' ? next(user) : next;
+      setAuthenticatedUser(resolved);
+    },
+    [setAuthenticatedUser, user]
+  );
 
   // Invitation link state for agents & agencies
   const [invitedRole, setInvitedRole] = useState<'agent' | 'agency' | null>(null);
@@ -458,33 +466,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   }, []);
 
-  // Hydrater la session utilisateur exclusivement depuis les cookies HttpOnly (/api/auth/me avec rotation automatique)
-  useEffect(() => {
-    let active = true;
-    const unsub = listenToAuthChanges((currentUser) => {
-      if (active) setUser(currentUser);
-    });
-
-    mysqlApi
-      .getSession()
-      .then((res) => {
-        if (!active) return;
-        const liveUser = res.user || res.data?.user;
-        if (res.success && liveUser) {
-          setUser(liveUser);
-        } else {
-          purgeLegacyAuthStorage();
-          setUser(null);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, []);
-
   // Check URL query parameters for agent/agency invitation links
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -508,10 +489,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setInvitedBy(null);
   };
 
-  const logOut = async () => {
-    setUser(null);
-    await mysqlApi.logout();
-    await logOutFromFirebase();
+  const logOut = async (options?: { redirectTo?: string }) => {
+    await authLogout(options);
+    await logOutFromFirebase().catch(() => {});
   };
 
   // Magasin de données Kinimmo - synchronisé avec l'API MySQL et le stockage local

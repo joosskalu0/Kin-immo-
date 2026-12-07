@@ -69,8 +69,9 @@ async function authenticateToken(req, res, next) {
     }
     next();
   } catch (error) {
-    return res.status(403).json({
+    return res.status(401).json({
       success: false,
+      code: 'ACCESS_EXPIRED',
       message: 'Jeton invalide ou session expirée. Veuillez vous reconnecter.'
     });
   }

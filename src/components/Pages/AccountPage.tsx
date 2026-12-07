@@ -157,8 +157,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       confirmText: 'Se déconnecter',
       cancelText: 'Rester connecté',
       onConfirm: async () => {
-        await logOut();
-        onNavigatePath('/');
+        await logOut({ redirectTo: '/' });
       },
     });
   };

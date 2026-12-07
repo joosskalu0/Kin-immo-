@@ -20,10 +20,13 @@ const {
   normalizeNotificationPreferences
 } = require('../utils/profileSanitizers');
 const { ensureProfileSchema, hasColumn } = require('../config/ensureProfileSchema');
+const { attachRolesAndPermissions } = require('../utils/authPermissions');
 
 const ACCESS_COOKIE_NAME = 'kinimmo_access';
+const REFRESH_COOKIE_NAME = 'kinimmo_refresh';
 const CSRF_COOKIE_NAME = 'kinimmo_csrf';
-const ACCESS_MAX_AGE_SEC = 15 * 24 * 60 * 60;
+const ACCESS_MAX_AGE_SEC = 15 * 60; // 15 minutes
+const REFRESH_MAX_AGE_SEC = 14 * 24 * 60 * 60; // 14 jours
 
 function isHttpsRequest(req) {
   const forwardedProto = String((req.headers && req.headers['x-forwarded-proto']) || '')
@@ -57,8 +60,14 @@ function buildCookieString(req, name, value, maxAgeSeconds, httpOnly = true) {
 function issueSessionCookies(req, res, jwtToken) {
   const csrfToken = extractCookieToken(req, CSRF_COOKIE_NAME) || crypto.randomBytes(24).toString('hex');
   res.append('Set-Cookie', buildCookieString(req, ACCESS_COOKIE_NAME, jwtToken, ACCESS_MAX_AGE_SEC, true));
+  res.append('Set-Cookie', buildCookieString(req, REFRESH_COOKIE_NAME, jwtToken, REFRESH_MAX_AGE_SEC, true));
   res.append('Set-Cookie', buildCookieString(req, CSRF_COOKIE_NAME, csrfToken, 24 * 60 * 60, true));
   return csrfToken;
+}
+
+function clearSessionCookies(req, res) {
+  res.append('Set-Cookie', buildCookieString(req, ACCESS_COOKIE_NAME, '', 0, true));
+  res.append('Set-Cookie', buildCookieString(req, REFRESH_COOKIE_NAME, '', 0, true));
 }
 
 /**
@@ -104,14 +113,17 @@ async function register(req, res, next) {
     });
 
     const csrfToken = issueSessionCookies(req, res, result.token);
+    const enrichedUser = attachRolesAndPermissions(result.user);
 
     return res.status(201).json({
       success: true,
       message: 'Compte créé avec succès sur Kinimmo.',
       token: result.token,
       csrfToken,
-      user: result.user,
-      data: { user: result.user }
+      user: enrichedUser,
+      roles: enrichedUser.roles,
+      permissions: enrichedUser.permissions,
+      data: { user: enrichedUser, roles: enrichedUser.roles, permissions: enrichedUser.permissions }
     });
   } catch (error) {
     if (error.code === 'EMAIL_ALREADY_EXISTS') {
@@ -149,14 +161,17 @@ async function login(req, res, next) {
     });
 
     const csrfToken = issueSessionCookies(req, res, result.token);
+    const enrichedUser = attachRolesAndPermissions(result.user);
 
     return res.json({
       success: true,
       message: `Bienvenue ${result.user.name} !`,
       token: result.token,
       csrfToken,
-      user: result.user,
-      data: { user: result.user }
+      user: enrichedUser,
+      roles: enrichedUser.roles,
+      permissions: enrichedUser.permissions,
+      data: { user: enrichedUser, roles: enrichedUser.roles, permissions: enrichedUser.permissions }
     });
   } catch (error) {
     if (error.statusCode === 400 || error.statusCode === 401 || error.statusCode === 403) {
@@ -216,8 +231,9 @@ async function getSession(req, res) {
  */
 async function refreshSession(req, res) {
   try {
-    const token = extractRequestJwt(req);
+    const token = extractCookieToken(req, REFRESH_COOKIE_NAME) || extractRequestJwt(req);
     if (!token) {
+      clearSessionCookies(req, res);
       return res.status(401).json({
         success: false,
         code: 'REFRESH_INVALID',
@@ -225,7 +241,7 @@ async function refreshSession(req, res) {
       });
     }
     const decoded = tokenService.verifyToken(token);
-    const userProfile = await getMeUseCase.execute(decoded.id);
+    const userProfile = attachRolesAndPermissions(await getMeUseCase.execute(decoded.id));
     const newToken = tokenService.generateToken({
       id: userProfile.id,
       email: userProfile.email,
@@ -237,9 +253,12 @@ async function refreshSession(req, res) {
       token: newToken,
       csrfToken,
       user: userProfile,
-      data: { user: userProfile }
+      roles: userProfile.roles,
+      permissions: userProfile.permissions,
+      data: { user: userProfile, roles: userProfile.roles, permissions: userProfile.permissions }
     });
   } catch {
+    clearSessionCookies(req, res);
     return res.status(401).json({
       success: false,
       code: 'REFRESH_INVALID',
@@ -253,22 +272,24 @@ async function refreshSession(req, res) {
  * POST /api/auth/logout
  */
 function logout(req, res) {
-  res.append('Set-Cookie', buildCookieString(req, ACCESS_COOKIE_NAME, '', 0, true));
+  clearSessionCookies(req, res);
   return res.json({ success: true, message: 'Déconnexion effectuée.' });
 }
 
 /**
  * Récupérer le profil de l'utilisateur connecté
- * GET /api/auth/me
+ * GET /api/v1/auth/me | GET /api/auth/me
  */
 async function getMe(req, res, next) {
   try {
-    const userProfile = await getMeUseCase.execute(req.user.id);
+    const userProfile = attachRolesAndPermissions(await getMeUseCase.execute(req.user.id));
 
     return res.json({
       success: true,
       user: userProfile,
-      data: { user: userProfile }
+      roles: userProfile.roles,
+      permissions: userProfile.permissions,
+      data: { user: userProfile, roles: userProfile.roles, permissions: userProfile.permissions }
     });
   } catch (error) {
     if (error.statusCode === 404) {

@@ -6,10 +6,25 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import { v2 as cloudinary } from 'cloudinary';
 import multer from 'multer';
-import { validateConciergerieRequest } from './src/utils/conciergerieValidation';
+import {
+  CONCIERGE_P2_STATUSES,
+  normalizeConciergeStatusP2,
+  normalizePhoneKey,
+  normalizeServiceLabel,
+  sanitizeString,
+  validateConciergerieRequest,
+} from './src/utils/conciergerieValidation';
 import { findMatchingProperties } from './src/utils/propertyMatching';
 import { initialProperties, initialCustomFields, initialAgencies, initialAgents, initialLeads } from './src/data/mockData';
-import { ConciergerieRequest, PropertyVisitRecord, ConciergeRequestStatus } from './src/types/index';
+import {
+  ConciergeCanonicalStatus,
+  ConciergeHistoryRecord,
+  ConciergeMessageRecord,
+  ConciergeProposalRecord,
+  ConciergerieRequest,
+  PropertyVisitRecord,
+  ConciergeRequestStatus,
+} from './src/types/index';
 import { analyzePropertyForFraud, auditPropertyList } from './src/utils/suspiciousListingDetector';
 import {
   DEFAULT_BLOG_ARTICLES,
@@ -59,6 +74,7 @@ import {
   isValidEmailAddress,
   issueCsrfToken,
   listActiveSessionsForUser,
+  listConnectedUsersForAdmin,
   markOneTimeActionTokenUsed,
   migrateUsersToBcrypt,
   normalizeAccountRole,
@@ -76,6 +92,7 @@ import {
   ACCESS_COOKIE_NAME,
   parseCookies,
 } from './server/authSecurity';
+import { getRolesAndPermissions } from './src/utils/authValidation';
 import {
   isMysqlConfigured,
   loadAllMysqlUsers,
@@ -173,6 +190,9 @@ app.use('/og-images', (_req, res) => res.status(404).json({ success: false, mess
 // Fichier local de secours pour persistance robuste
 const LOCAL_LEADS_FILE = path.join(__dirname, 'concierge_requests.json');
 const LOCAL_LEADS_FILE_ALT = path.join(__dirname, 'conciergerie_requests.json');
+const LOCAL_CONCIERGE_PROPOSALS_FILE = path.join(__dirname, 'concierge_proposals.json');
+const LOCAL_CONCIERGE_MESSAGES_FILE = path.join(__dirname, 'concierge_messages.json');
+const LOCAL_CONCIERGE_HISTORY_FILE = path.join(__dirname, 'concierge_history.json');
 const LOCAL_VISITS_FILE = path.join(__dirname, 'property_visits.json');
 const LOCAL_ADS_FILE = path.join(__dirname, 'advertisements.json');
 const LOCAL_SLIDES_FILE = path.join(__dirname, 'hero_slides.json');
@@ -1995,8 +2015,31 @@ function saveLocalNotifications(list: NotificationRecord[]) {
   }
 }
 
+function loadLocalJsonArray<T>(filePath: string): T[] {
+  try {
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {
+    console.error(`Erreur lecture ${path.basename(filePath)}`, e);
+  }
+  return [];
+}
+
+function saveLocalJsonArray(filePath: string, list: any[]) {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf-8');
+  } catch (e) {
+    console.error(`Erreur écriture ${path.basename(filePath)}`, e);
+  }
+}
+
 // In-memory cache initialisé
 let inMemoryRequests: ConciergerieRequest[] = loadLocalRequests();
+let inMemoryConciergeProposals: ConciergeProposalRecord[] = loadLocalJsonArray<ConciergeProposalRecord>(LOCAL_CONCIERGE_PROPOSALS_FILE);
+let inMemoryConciergeMessages: ConciergeMessageRecord[] = loadLocalJsonArray<ConciergeMessageRecord>(LOCAL_CONCIERGE_MESSAGES_FILE);
+let inMemoryConciergeHistory: ConciergeHistoryRecord[] = loadLocalJsonArray<ConciergeHistoryRecord>(LOCAL_CONCIERGE_HISTORY_FILE);
 let inMemoryVisits: PropertyVisitRecord[] = loadLocalVisits();
 let inMemoryAds: any[] = loadLocalAds();
 let inMemorySlides: any[] = loadLocalSlides();
@@ -2344,14 +2387,16 @@ const handleRegister = async (req: Request, res: Response) => {
       emailChannel = mailRes.channel;
     }
 
-    const safeUser = sanitizePublicUser(newRecord);
+    const safeUser = buildEnrichedAuthUser(sanitizePublicUser(newRecord));
     return res.status(201).json({
       success: true,
       message: cleanEmail
         ? 'Compte créé avec succès ! Un lien de confirmation facultatif vient d’être envoyé à votre adresse e-mail.'
         : 'Compte créé avec succès ! Vous pouvez rechercher, contacter et publier dès maintenant.',
       user: safeUser,
-      data: { user: safeUser },
+      roles: safeUser.roles,
+      permissions: safeUser.permissions,
+      data: { user: safeUser, roles: safeUser.roles, permissions: safeUser.permissions },
       verificationRequired: false,
       verificationChannel: emailChannel,
       ...(verificationPreviewUrl ? { verificationPreviewUrl } : {}),
@@ -2420,12 +2465,14 @@ const handleLogin = async (req: Request, res: Response) => {
     const { accessToken, refreshToken } = createNewSessionPair(req, found);
     appendAuthCookies(req, res, accessToken, refreshToken);
 
-    const safeUser = sanitizePublicUser(found);
+    const safeUser = buildEnrichedAuthUser(sanitizePublicUser(found));
     return res.json({
       success: true,
       message: 'Connexion réussie.',
       user: safeUser,
-      data: { user: safeUser },
+      roles: safeUser.roles,
+      permissions: safeUser.permissions,
+      data: { user: safeUser, roles: safeUser.roles, permissions: safeUser.permissions },
     });
   } catch (err: any) {
     console.error('[Auth Login Error]:', err);
@@ -2445,11 +2492,13 @@ const handleRefreshSession = async (req: Request, res: Response) => {
     });
   }
   appendAuthCookies(req, res, result.accessToken, result.refreshToken);
-  const safeUser = sanitizePublicUser(result.user);
+  const safeUser = buildEnrichedAuthUser(sanitizePublicUser(result.user));
   return res.json({
     success: true,
     user: safeUser,
-    data: { user: safeUser },
+    roles: safeUser.roles,
+    permissions: safeUser.permissions,
+    data: { user: safeUser, roles: safeUser.roles, permissions: safeUser.permissions },
   });
 };
 
@@ -2486,12 +2535,15 @@ function touchUserActivity(userId: string) {
   }
 }
 
-function buildEnrichedAuthUser(user: AuthUser): AuthUser {
+function buildEnrichedAuthUser(user: AuthUser): AuthUser & { roles: string[]; permissions: string[] } {
+  const { roles, permissions } = getRolesAndPermissions(user.role);
   if (user.role === 'agent') {
     const matchedAgent = inMemoryAgents.find((a) => a.id === user.id || a.userId === user.id);
     if (matchedAgent) {
       return {
         ...user,
+        roles,
+        permissions,
         bio: matchedAgent.bio ?? (user as any).bio,
         specialties: matchedAgent.specialties ?? (user as any).specialties,
         operatingCommunes: matchedAgent.operatingCommunes ?? (user as any).operatingCommunes,
@@ -2502,10 +2554,14 @@ function buildEnrichedAuthUser(user: AuthUser): AuthUser {
         agencyName: matchedAgent.agencyName ?? user.agencyName,
         availabilitySchedule: matchedAgent.availabilitySchedule ?? (user as any).availabilitySchedule,
         lastActiveAt: matchedAgent.lastActiveAt ?? user.lastActiveAt,
-      } as AuthUser;
+      } as AuthUser & { roles: string[]; permissions: string[] };
     }
   }
-  return user;
+  return {
+    ...user,
+    roles,
+    permissions,
+  };
 }
 
 const handleGetMe = async (req: Request, res: Response) => {
@@ -2523,7 +2579,9 @@ const handleGetMe = async (req: Request, res: Response) => {
   return res.json({
     success: true,
     user: enriched,
-    data: { user: enriched },
+    roles: enriched.roles,
+    permissions: enriched.permissions,
+    data: { user: enriched, roles: enriched.roles, permissions: enriched.permissions },
   });
 };
 
@@ -3005,19 +3063,26 @@ const handleRevokeSession = (req: Request, res: Response) => {
   return res.json({ success: true, message: 'Session fermée avec succès.' });
 };
 
-// Enregistrement des routes d'authentification (compatibilité avec et sans préfixe /api)
+// Enregistrement des routes d'authentification (compatibilité /api/v1/auth, /api/auth et /auth)
+app.get('/api/v1/auth/csrf', handleGetCsrfToken);
 app.get('/api/auth/csrf', handleGetCsrfToken);
 app.get('/auth/csrf', handleGetCsrfToken);
+app.post('/api/v1/auth/register', authSensitiveRateLimiter, handleRegister);
 app.post('/api/auth/register', authSensitiveRateLimiter, handleRegister);
 app.post('/auth/register', authSensitiveRateLimiter, handleRegister);
+app.post('/api/v1/auth/login', authLoginRateLimiter, handleLogin);
 app.post('/api/auth/login', authLoginRateLimiter, handleLogin);
 app.post('/auth/login', authLoginRateLimiter, handleLogin);
+app.post('/api/v1/auth/refresh', handleRefreshSession);
 app.post('/api/auth/refresh', handleRefreshSession);
 app.post('/auth/refresh', handleRefreshSession);
+app.post('/api/v1/auth/logout', handleLogout);
 app.post('/api/auth/logout', handleLogout);
 app.post('/auth/logout', handleLogout);
+app.get('/api/v1/auth/me', handleGetMe);
 app.get('/api/auth/me', handleGetMe);
 app.get('/auth/me', handleGetMe);
+app.get('/api/v1/auth/session', handleGetSession);
 app.get('/api/auth/session', handleGetSession);
 app.get('/auth/session', handleGetSession);
 app.post('/api/auth/verify-email', handleVerifyEmail);
@@ -3026,13 +3091,17 @@ app.post('/api/auth/resend-verification', authSensitiveRateLimiter, handleResend
 app.post('/api/auth/forgot-password', authSensitiveRateLimiter, handleForgotPassword);
 app.post('/auth/forgot-password', authSensitiveRateLimiter, handleForgotPassword);
 app.post('/api/auth/reset-password', authSensitiveRateLimiter, handleResetPassword);
+app.put('/api/v1/auth/profile', handleUpdateProfile);
 app.put('/api/auth/profile', handleUpdateProfile);
 app.put('/auth/profile', handleUpdateProfile);
+app.put('/api/v1/auth/change-password', handleChangePassword);
 app.put('/api/auth/change-password', handleChangePassword);
 app.put('/auth/change-password', handleChangePassword);
 app.post('/api/auth/request-email-change', handleRequestEmailChange);
 app.post('/api/auth/confirm-email-change', handleVerifyEmail);
+app.get('/api/v1/auth/sessions', handleListSessions);
 app.get('/api/auth/sessions', handleListSessions);
+app.delete('/api/v1/auth/sessions/:sessionId', handleRevokeSession);
 app.delete('/api/auth/sessions/:sessionId', handleRevokeSession);
 
 // Architecture Notifications : Dispatcher local sans API externe
@@ -3051,21 +3120,227 @@ const enqueueNotification = (record: Omit<NotificationRecord, 'id' | 'created_at
   return notif;
 };
 
-// --- Routes API ---
+// --- Routes API Conciergerie (P2) ---
 
-// 1. Soumission d'une demande de conciergerie (Table: concierge_requests)
+const CONCIERGE_STATUS_LABELS_FR: Record<ConciergeCanonicalStatus, string> = {
+  nouvelle: 'Nouvelle',
+  en_cours: 'En cours',
+  proposition_envoyee: 'Proposition envoyée',
+  terminee: 'Terminée',
+  annulee: 'Annulée',
+};
+
+function pushConciergeInAppNotification(opts: {
+  userIds: Array<string | null | undefined>;
+  title: string;
+  message: string;
+  link?: string;
+  metadata?: Record<string, any>;
+}) {
+  try {
+    const cleanIds = [...new Set((opts.userIds || []).filter(Boolean).map(String))];
+    if (cleanIds.length === 0) return;
+    const nowIso = new Date().toISOString();
+    for (const uid of cleanIds) {
+      inMemoryInAppNotifs.unshift({
+        id: `inapp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        userId: uid,
+        type: 'system',
+        title: opts.title,
+        message: opts.message,
+        link: opts.link || '/conciergerie',
+        isRead: false,
+        metadata: { kind: 'concierge', ...(opts.metadata || {}) },
+        createdAt: nowIso,
+      });
+    }
+    saveLocalInAppNotifs(inMemoryInAppNotifs);
+  } catch (err) {
+    console.warn('[Concierge In-App Notif Warning]', err);
+  }
+}
+
+function appendConciergeHistoryEntry(
+  requestId: string,
+  entry: {
+    eventType: string;
+    label: string;
+    details?: string | null;
+    actorRole?: 'client' | 'admin' | 'agent' | 'system';
+    actorName?: string | null;
+  }
+): ConciergeHistoryRecord {
+  const rec: ConciergeHistoryRecord = {
+    id: `ch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    request_id: requestId,
+    event_type: entry.eventType,
+    label: entry.label,
+    details: entry.details ?? null,
+    actor_role: entry.actorRole || 'system',
+    actor_name: entry.actorName ?? null,
+    created_at: new Date().toISOString(),
+  };
+  inMemoryConciergeHistory.push(rec);
+  saveLocalJsonArray(LOCAL_CONCIERGE_HISTORY_FILE, inMemoryConciergeHistory);
+  return rec;
+}
+
+function loadConciergeDossierDetails(requestId: string) {
+  const proposals = inMemoryConciergeProposals
+    .filter((p) => p.request_id === requestId)
+    .sort((a, b) => Number(b.match_score || 0) - Number(a.match_score || 0))
+    .map((p) => {
+      const prop = inMemoryProperties.find((item) => item.id === p.property_id);
+      return {
+        ...p,
+        property: prop
+          ? {
+              id: prop.id,
+              title: prop.title,
+              price: prop.price,
+              currency: prop.currency || 'USD',
+              pricePeriod: prop.pricePeriod,
+              commune: prop.commune,
+              quartier: prop.quartier,
+              type: prop.type,
+              status: prop.status,
+              bedrooms: prop.bedrooms,
+              bathrooms: prop.bathrooms,
+              area: prop.area,
+              address: prop.address,
+              images: Array.isArray(prop.images) ? prop.images : [],
+            }
+          : p.property || null,
+      };
+    });
+
+  const messages = inMemoryConciergeMessages
+    .filter((m) => m.request_id === requestId)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+
+  const history = inMemoryConciergeHistory
+    .filter((h) => h.request_id === requestId)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+
+  return { proposals, messages, history };
+}
+
+function getProposalsSummaryForRequest(requestId: string) {
+  const rows = inMemoryConciergeProposals.filter((p) => p.request_id === requestId);
+  return {
+    total: rows.length,
+    pending: rows.filter((p) => p.client_status === 'pending').length,
+    accepted: rows.filter((p) => p.client_status === 'accepted').length,
+    rejected: rows.filter((p) => p.client_status === 'rejected').length,
+  };
+}
+
+const serializeConciergeForPreview = (
+  raw: any,
+  opts: { includeAdminNotes?: boolean } = {}
+): ConciergerieRequest => {
+  const createdAt = raw.created_at || raw.createdAt || new Date().toISOString();
+  const updatedAt = raw.updated_at || raw.updatedAt || createdAt;
+  const currency = String(raw.currency || raw.budget?.devise || 'USD').toUpperCase() === 'CDF' ? 'CDF' : 'USD';
+  const budgetMin = raw.budget_min !== undefined ? raw.budget_min : raw.budget?.min ?? null;
+  const budgetMax = Number(raw.budget_max ?? raw.budget?.max ?? 0) || 0;
+  const serviceType = normalizeServiceLabel(
+    raw.service_type || (Array.isArray(raw.services) ? raw.services[0] : raw.services)
+  );
+  const canonicalStatus = normalizeConciergeStatusP2(raw.status);
+  const rawServices = Array.isArray(raw.services) && raw.services.length > 0 ? raw.services : [serviceType];
+
+  const serialized: ConciergerieRequest = {
+    ...raw,
+    reference:
+      raw.reference ||
+      `KIN-CCG-${new Date(createdAt).getFullYear()}-${String(raw.id || '').slice(-4).toUpperCase()}`,
+    service_type: serviceType,
+    status: canonicalStatus,
+    currency,
+    services: rawServices,
+    projet: raw.project_type || raw.projet || 'Acheter',
+    typeBien: raw.property_type || raw.typeBien || 'Autre',
+    localisation: {
+      commune: raw.commune || raw.localisation?.commune || 'Gombe',
+      quartier: raw.quartier || raw.localisation?.quartier || undefined,
+    },
+    budget: {
+      min: budgetMin !== null && budgetMin !== undefined ? Number(budgetMin) : undefined,
+      max: budgetMax,
+      devise: currency,
+    },
+    caracteristiques: {
+      chambres:
+        raw.bedrooms !== null && raw.bedrooms !== undefined
+          ? Number(raw.bedrooms)
+          : raw.caracteristiques?.chambres,
+      sallesDeBain:
+        raw.bathrooms !== null && raw.bathrooms !== undefined
+          ? Number(raw.bathrooms)
+          : raw.caracteristiques?.sallesDeBain,
+      parking: Boolean(raw.parking ?? raw.caracteristiques?.parking),
+      meuble: Boolean(raw.furnished ?? raw.caracteristiques?.meuble),
+    },
+    client: {
+      nomComplet: raw.full_name || raw.client?.nomComplet || 'Client Kinimmo',
+      telephone: raw.phone || raw.client?.telephone || '',
+      whatsapp: raw.whatsapp || raw.client?.whatsapp || undefined,
+      email: raw.email || raw.client?.email || '',
+      message: raw.description || raw.notes || raw.client?.message || undefined,
+    },
+    proposals_summary: getProposalsSummaryForRequest(String(raw.id || '')),
+    created_at: createdAt,
+    updated_at: updatedAt,
+    createdAt,
+    updatedAt,
+  };
+
+  if (!opts.includeAdminNotes) {
+    delete (serialized as any).notesAdmin;
+    delete (serialized as any).notes_admin;
+    delete (serialized as any).internal_notes;
+    delete (serialized as any).admin_notes;
+  }
+
+  return serialized;
+};
+
+function verifyConciergeTrackingAccess(referenceRaw: unknown, phoneRaw: unknown) {
+  const cleanRef = String(referenceRaw || '').trim().toUpperCase();
+  const cleanPhoneKey = normalizePhoneKey(String(phoneRaw || ''));
+  if (!cleanRef || !cleanPhoneKey) {
+    return { errorStatus: 400, error: 'Veuillez renseigner votre numéro de suivi et votre téléphone.' };
+  }
+
+  const found = inMemoryRequests.find(
+    (r) => String(r.reference || '').trim().toUpperCase() === cleanRef
+  );
+  if (!found) {
+    return { errorStatus: 404, error: 'Aucune demande trouvée avec ce numéro de suivi.' };
+  }
+
+  const phoneKey = normalizePhoneKey(found.phone);
+  const waKey = normalizePhoneKey(found.whatsapp);
+  if (cleanPhoneKey !== phoneKey && (!waKey || cleanPhoneKey !== waKey)) {
+    return { errorStatus: 403, error: 'Le numéro de téléphone ne correspond pas à ce dossier.' };
+  }
+
+  return { record: found };
+}
+
+// 1. Création d'une demande de conciergerie (publique ou connectée)
 const handleCreateConciergeRequest = async (req: Request, res: Response) => {
   try {
     const rawData = req.body;
+    const authUser = getAuthUser(req);
 
-    // VALIDATION BACKEND OBLIGATOIRE
     const validation = validateConciergerieRequest(rawData);
-
     if (!validation.isValid || !validation.sanitized) {
       return res.status(400).json({
         success: false,
-        error: 'Validation échouée sur le serveur. Veuillez corriger les informations requises.',
-        errors: validation.errors
+        error: 'Validation échouée sur le serveur. Veuillez vérifier les champs obligatoires.',
+        errors: validation.errors,
       });
     }
 
@@ -3073,13 +3348,13 @@ const handleCreateConciergeRequest = async (req: Request, res: Response) => {
     const now = new Date();
     const year = now.getFullYear();
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const reference = `KIN-CONC-${year}-${randomSuffix}`;
+    const reference = `KIN-CCG-${year}-${randomSuffix}`;
     const id = `conc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-    // Structure conforme à la table concierge_requests :
     const newRequest: ConciergerieRequest = {
       id,
-      user_id: sanitized.user_id || null,
+      user_id: authUser?.id || sanitized.user_id || null,
+      service_type: sanitized.service_type,
       project_type: sanitized.project_type,
       property_type: sanitized.property_type,
       commune: sanitized.commune,
@@ -3095,14 +3370,13 @@ const handleCreateConciergeRequest = async (req: Request, res: Response) => {
       description: sanitized.description || null,
       full_name: sanitized.full_name,
       phone: sanitized.phone,
-      whatsapp: sanitized.whatsapp || null,
-      email: sanitized.email,
-      status: 'new',
+      whatsapp: sanitized.whatsapp || sanitized.phone,
+      email: sanitized.email || '',
+      status: 'nouvelle',
       assigned_agent_id: sanitized.assigned_agent_id || null,
       created_at: now.toISOString(),
       updated_at: now.toISOString(),
 
-      // Champs enrichis / compatibilité :
       reference,
       projet: sanitized.projet,
       typeBien: sanitized.typeBien,
@@ -3111,25 +3385,29 @@ const handleCreateConciergeRequest = async (req: Request, res: Response) => {
       caracteristiques: sanitized.caracteristiques,
       client: sanitized.client,
       createdAt: now.toISOString(),
-      updatedAt: now.toISOString()
+      updatedAt: now.toISOString(),
     };
 
-    // Correspondance automatique avec les annonces actives en mémoire
-    const matches = findMatchingProperties(newRequest, inMemoryProperties, { minScore: 20, limit: 10 });
+    const matches = findMatchingProperties(newRequest, inMemoryProperties, {
+      minScore: 15,
+      limit: 12,
+      exchangeRate: getActiveExchangeRateServer(),
+    });
     newRequest.matched_property_ids = matches.map((m) => m.property.id);
     newRequest.matched_count = matches.length;
     newRequest.top_match_score = matches[0]?.score || 0;
 
-    // Si des biens correspondent très fortement (ex: score >= 60), marquer automatiquement le statut en 'properties_found'
-    if (matches.length > 0 && matches[0].score >= 60) {
-      newRequest.status = 'properties_found';
-    }
-
-    // Sauvegarde en mémoire et fichier local
     inMemoryRequests.unshift(newRequest);
     saveLocalRequests(inMemoryRequests);
 
-    // ARCHITECTURE NOTIFICATIONS : Déclencher confirmation de demande au client (sans appel API externe)
+    appendConciergeHistoryEntry(newRequest.id, {
+      eventType: 'created',
+      label: `Demande créée (${sanitized.service_type})`,
+      details: `${newRequest.commune} · Budget ${Number(newRequest.budget_max || 0).toLocaleString('fr-FR')} ${newRequest.currency}`,
+      actorRole: 'client',
+      actorName: newRequest.full_name,
+    });
+
     try {
       enqueueNotification({
         event_type: 'client_request_confirmation',
@@ -3139,27 +3417,32 @@ const handleCreateConciergeRequest = async (req: Request, res: Response) => {
         recipient_email: newRequest.email || null,
         recipient_phone: newRequest.phone || null,
         channel: newRequest.email ? 'email' : 'whatsapp',
-        title: `[Kinimmo] Confirmation de votre demande de Conciergerie #${newRequest.reference}`,
-        content_text: `Bonjour ${newRequest.full_name}, nous confirmons la bonne réception de votre demande de conciergerie #${newRequest.reference} (${newRequest.project_type} - ${newRequest.property_type} à ${newRequest.commune}). Un conseiller dédié prendra contact avec vous dans les plus brefs délais.`,
-        metadata: { requestId: newRequest.id, reference: newRequest.reference }
+        title: `[Kinimmo] Confirmation de votre demande #${newRequest.reference}`,
+        content_text: `Bonjour ${newRequest.full_name}, votre demande #${newRequest.reference} (${sanitized.service_type} à ${newRequest.commune}) est bien enregistrée.`,
+        metadata: { requestId: newRequest.id, reference: newRequest.reference },
       });
-    } catch (e) {
-      console.warn('Erreur notification confirmation client:', e);
-    }
+    } catch {}
+
+    const adminIds = inMemoryUsers.filter((u) => u.role === 'admin').map((u) => u.id);
+    pushConciergeInAppNotification({
+      userIds: [...adminIds, newRequest.user_id],
+      title: `Nouvelle demande Conciergerie • ${newRequest.reference}`,
+      message: `${newRequest.full_name} (${sanitized.service_type}) à ${newRequest.commune} — Budget ${Number(newRequest.budget_max || 0).toLocaleString('fr-FR')} ${newRequest.currency}.`,
+      link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(newRequest.reference || '')}`,
+      metadata: { requestId: newRequest.id, reference: newRequest.reference },
+    });
 
     return res.status(201).json({
       success: true,
-      message: 'Votre demande a été prise en compte avec succès par la Conciergerie Kinimmo.',
+      message: 'Votre demande a été enregistrée avec succès.',
       reference: newRequest.reference,
-      data: newRequest,
-      matched_properties: matches
+      data: serializeConciergeForPreview(newRequest, { includeAdminNotes: false }),
     });
   } catch (error: any) {
     console.error('Erreur backend POST concierge_requests:', error);
     return res.status(500).json({
       success: false,
-      error: 'Une erreur interne est survenue lors de l’enregistrement de votre demande.',
-      details: error?.message || String(error)
+      error: 'Une erreur interne est survenue lors de l’enregistrement de votre demande. Veuillez réessayer.',
     });
   }
 };
@@ -3168,12 +3451,273 @@ app.post('/api/concierge-requests', publicSubmissionRateLimiter, handleCreateCon
 app.post('/api/concierge/requests', publicSubmissionRateLimiter, handleCreateConciergeRequest);
 app.post('/api/conciergerie', publicSubmissionRateLimiter, handleCreateConciergeRequest);
 
-// Route de consultation des correspondances automatiques pour une demande
-app.get('/api/concierge-requests/:id/matches', async (req: Request, res: Response) => {
+// 2. Suivi public client (Numéro de suivi + Téléphone) — AVANT /:id
+const handleTrackLookupServer = (req: Request, res: Response) => {
+  const reference = req.query.reference || (req.body as any)?.reference || req.query.ref || '';
+  const phone = req.query.phone || (req.body as any)?.phone || '';
+  const verification = verifyConciergeTrackingAccess(reference, phone);
+  if (verification.error || !verification.record) {
+    return res.status(verification.errorStatus || 400).json({
+      success: false,
+      error: verification.error,
+    });
+  }
+
+  const dossier = verification.record;
+  const details = loadConciergeDossierDetails(dossier.id);
+  return res.json({
+    success: true,
+    data: {
+      ...serializeConciergeForPreview(dossier, { includeAdminNotes: false }),
+      ...details,
+    },
+  });
+};
+
+app.get('/api/concierge-requests/track', handleTrackLookupServer);
+app.post('/api/concierge-requests/track', handleTrackLookupServer);
+app.get('/api/concierge/requests/track', handleTrackLookupServer);
+app.post('/api/concierge/requests/track', handleTrackLookupServer);
+app.get('/api/conciergerie/track', handleTrackLookupServer);
+app.post('/api/conciergerie/track', handleTrackLookupServer);
+
+const handleClientTrackMessageServer = (req: Request, res: Response) => {
+  const { reference, phone, message } = req.body || {};
+  const verification = verifyConciergeTrackingAccess(reference, phone);
+  if (verification.error || !verification.record) {
+    return res.status(verification.errorStatus || 400).json({
+      success: false,
+      error: verification.error,
+    });
+  }
+
+  const cleanMessage = sanitizeString(String(message || ''));
+  if (!cleanMessage || cleanMessage.length < 2) {
+    return res.status(400).json({ success: false, error: 'Veuillez écrire un message avant d’envoyer.' });
+  }
+
+  const dossier = verification.record;
+  const msgRec: ConciergeMessageRecord = {
+    id: `cm_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    request_id: dossier.id,
+    sender_role: 'client',
+    sender_id: dossier.user_id || null,
+    sender_name: dossier.full_name || 'Client',
+    message: cleanMessage.slice(0, 2000),
+    created_at: new Date().toISOString(),
+  };
+  inMemoryConciergeMessages.push(msgRec);
+  saveLocalJsonArray(LOCAL_CONCIERGE_MESSAGES_FILE, inMemoryConciergeMessages);
+
+  appendConciergeHistoryEntry(dossier.id, {
+    eventType: 'message',
+    label: 'Nouveau message du client',
+    details: cleanMessage.slice(0, 140),
+    actorRole: 'client',
+    actorName: dossier.full_name || 'Client',
+  });
+
+  const adminIds = inMemoryUsers.filter((u) => u.role === 'admin').map((u) => u.id);
+  pushConciergeInAppNotification({
+    userIds: [dossier.assigned_agent_id, ...adminIds],
+    title: `Message client (${dossier.reference})`,
+    message: `${dossier.full_name} : "${cleanMessage.slice(0, 90)}"`,
+    link: '/admin/conciergerie',
+    metadata: { requestId: dossier.id, reference: dossier.reference },
+  });
+
+  return res.status(201).json({
+    success: true,
+    message: 'Message envoyé à votre conseiller.',
+    data: loadConciergeDossierDetails(dossier.id),
+  });
+};
+
+app.post('/api/concierge-requests/track/messages', handleClientTrackMessageServer);
+app.post('/api/concierge/requests/track/messages', handleClientTrackMessageServer);
+
+const handleClientProposalRespondServer = (req: Request, res: Response) => {
+  const { propertyId } = req.params;
+  const { reference, phone, decision, comment } = req.body || {};
+  const verification = verifyConciergeTrackingAccess(reference, phone);
+  if (verification.error || !verification.record) {
+    return res.status(verification.errorStatus || 400).json({
+      success: false,
+      error: verification.error,
+    });
+  }
+
+  const cleanDecision = String(decision || '').trim().toLowerCase();
+  if (cleanDecision !== 'accepted' && cleanDecision !== 'rejected') {
+    return res.status(400).json({ success: false, error: 'Décision invalide (acceptée ou refusée attendue).' });
+  }
+
+  const dossier = verification.record;
+  const proposal = inMemoryConciergeProposals.find(
+    (p) => p.request_id === dossier.id && p.property_id === propertyId
+  );
+  if (!proposal) {
+    return res.status(404).json({ success: false, error: 'Proposition introuvable pour ce dossier.' });
+  }
+
+  const cleanComment = comment ? sanitizeString(String(comment)).slice(0, 500) : null;
+  const nowIso = new Date().toISOString();
+  proposal.client_status = cleanDecision;
+  proposal.client_comment = cleanComment;
+  proposal.responded_at = nowIso;
+  proposal.updated_at = nowIso;
+  saveLocalJsonArray(LOCAL_CONCIERGE_PROPOSALS_FILE, inMemoryConciergeProposals);
+
+  const prop = inMemoryProperties.find((p) => p.id === propertyId);
+  const propTitle = prop?.title || propertyId;
+
+  appendConciergeHistoryEntry(dossier.id, {
+    eventType: cleanDecision === 'accepted' ? 'proposal_accepted' : 'proposal_rejected',
+    label:
+      cleanDecision === 'accepted'
+        ? `Bien accepté par le client : ${propTitle}`
+        : `Bien refusé par le client : ${propTitle}`,
+    details: cleanComment,
+    actorRole: 'client',
+    actorName: dossier.full_name || 'Client',
+  });
+
+  const adminIds = inMemoryUsers.filter((u) => u.role === 'admin').map((u) => u.id);
+  pushConciergeInAppNotification({
+    userIds: [dossier.assigned_agent_id, ...adminIds],
+    title: `${cleanDecision === 'accepted' ? 'Bien accepté' : 'Bien refusé'} • ${dossier.reference}`,
+    message: `${dossier.full_name} a ${cleanDecision === 'accepted' ? 'accepté' : 'refusé'} "${propTitle}".`,
+    link: '/admin/conciergerie',
+    metadata: { requestId: dossier.id, reference: dossier.reference, propertyId, decision: cleanDecision },
+  });
+
+  return res.json({
+    success: true,
+    message: cleanDecision === 'accepted' ? 'Bien accepté avec succès.' : 'Bien refusé.',
+    data: loadConciergeDossierDetails(dossier.id),
+  });
+};
+
+app.post('/api/concierge-requests/track/proposals/:propertyId/respond', handleClientProposalRespondServer);
+app.post('/api/concierge/requests/track/proposals/:propertyId/respond', handleClientProposalRespondServer);
+
+// 3. Mes demandes (client connecté) & Liste des membres d'équipe — AVANT /:id
+const handleGetMyConciergeRequestsServer = (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentification requise.' });
+  }
+  const userPhoneKey = normalizePhoneKey(user.phone);
+  const list = inMemoryRequests
+    .filter((r) => r.user_id === user.id || (userPhoneKey && normalizePhoneKey(r.phone) === userPhoneKey))
+    .map((r) => serializeConciergeForPreview(r, { includeAdminNotes: false }));
+  return res.json({ success: true, data: list });
+};
+app.get('/api/concierge-requests/my', handleGetMyConciergeRequestsServer);
+app.get('/api/concierge/requests/my', handleGetMyConciergeRequestsServer);
+
+const handleGetConciergeTeamMembersServer = (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentification requise.' });
+  }
+  if (!['admin', 'agent'].includes(user.role)) {
+    return res.status(403).json({ success: false, error: 'Accès réservé à l’équipe Kinimmo.' });
+  }
+  const members = inMemoryUsers
+    .filter((u) => u.role === 'admin' || u.role === 'agent')
+    .map((u) => ({
+      id: String(u.id),
+      name: u.name || u.email || 'Membre Kinimmo',
+      role: u.role as 'admin' | 'agent',
+      email: u.email || '',
+      phone: u.phone || '',
+    }))
+    .sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name) : a.role === 'admin' ? -1 : 1));
+  return res.json({ success: true, data: members });
+};
+app.get('/api/concierge-requests/team-members', handleGetConciergeTeamMembersServer);
+app.get('/api/concierge/requests/team-members', handleGetConciergeTeamMembersServer);
+
+// 4. Liste des demandes pour l'équipe / Admin (avec filtres & résumé propositions)
+const handleGetConciergeRequests = async (req: Request, res: Response) => {
+  try {
+    const user = getAuthUser(req);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentification requise pour consulter les demandes de conciergerie.',
+      });
+    }
+    if (!['admin', 'agent'].includes(user.role)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Accès interdit : privilèges insuffisants.',
+      });
+    }
+
+    const { status, service_type, commune, assigned_agent_id, q } = req.query;
+    let list = inMemoryRequests.map((r) => serializeConciergeForPreview(r, { includeAdminNotes: true }));
+
+    if (user.role === 'agent') {
+      list = list.filter((r) => r.assigned_agent_id === user.id);
+    } else if (assigned_agent_id && assigned_agent_id !== 'all') {
+      if (assigned_agent_id === 'unassigned') {
+        list = list.filter((r) => !r.assigned_agent_id);
+      } else {
+        list = list.filter((r) => r.assigned_agent_id === String(assigned_agent_id));
+      }
+    }
+
+    if (status && status !== 'all') {
+      const target = normalizeConciergeStatusP2(String(status));
+      list = list.filter((r) => normalizeConciergeStatusP2(r.status) === target);
+    }
+
+    if (service_type && service_type !== 'all') {
+      const targetSvc = normalizeServiceLabel(String(service_type));
+      list = list.filter((r) => normalizeServiceLabel(r.service_type) === targetSvc);
+    }
+
+    if (commune && commune !== 'all') {
+      const cTarget = String(commune).trim().toLowerCase();
+      list = list.filter((r) => String(r.commune || '').trim().toLowerCase() === cTarget);
+    }
+
+    if (q && String(q).trim()) {
+      const needle = String(q).trim().toLowerCase();
+      list = list.filter(
+        (r) =>
+          String(r.reference || '').toLowerCase().includes(needle) ||
+          String(r.full_name || '').toLowerCase().includes(needle) ||
+          String(r.phone || '').toLowerCase().includes(needle) ||
+          String(r.commune || '').toLowerCase().includes(needle)
+      );
+    }
+
+    return res.json({
+      success: true,
+      count: list.length,
+      data: list,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: 'Erreur lors de la récupération des demandes.' });
+  }
+};
+
+app.get('/api/concierge-requests', handleGetConciergeRequests);
+app.get('/api/concierge/requests', handleGetConciergeRequests);
+app.get('/api/conciergerie', handleGetConciergeRequests);
+
+// 5. Matching pré-scoré pour l'équipe
+const handleGetConciergeMatchesServer = async (req: Request, res: Response) => {
   try {
     const user = getAuthUser(req);
     if (!user) {
       return res.status(401).json({ success: false, error: 'Authentification requise.' });
+    }
+    if (!['admin', 'agent'].includes(user.role)) {
+      return res.status(403).json({ success: false, error: 'Accès réservé aux conseillers et administrateurs.' });
     }
     const { id } = req.params;
     const foundReq = inMemoryRequests.find((r) => r.id === id);
@@ -3183,112 +3727,297 @@ app.get('/api/concierge-requests/:id/matches', async (req: Request, res: Respons
     if (user.role === 'agent' && foundReq.assigned_agent_id !== user.id) {
       return res.status(403).json({ success: false, error: 'Accès interdit.' });
     }
-    if (user.role !== 'admin' && user.role !== 'agent') {
-      return res.status(403).json({ success: false, error: 'Accès réservé aux conseillers et administrateurs.' });
-    }
-    const matches = findMatchingProperties(foundReq, inMemoryProperties, { minScore: 15, limit: 15 });
+
+    const existingForReq = new Map(
+      inMemoryConciergeProposals
+        .filter((p) => p.request_id === id)
+        .map((p) => [p.property_id, p.client_status])
+    );
+
+    const matches = findMatchingProperties(foundReq, inMemoryProperties, {
+      minScore: 15,
+      limit: 20,
+      exchangeRate: getActiveExchangeRateServer(),
+    }).map((m) => ({
+      ...m,
+      alreadyProposed: existingForReq.has(m.property.id),
+      proposalStatus: existingForReq.get(m.property.id) || null,
+    }));
+
     return res.json({ success: true, count: matches.length, data: matches });
-  } catch (error: any) {
-    return res.status(500).json({ success: false, error: error?.message });
+  } catch {
+    return res.status(500).json({ success: false, error: 'Impossible de calculer les correspondances.' });
   }
-});
-
-// 2. Consultation des demandes (Table: concierge_requests)
-// SÉCURITÉ : Authentification et contrôle strict des rôles
-const serializeConciergeForPreview = (raw: any): ConciergerieRequest => {
-  const createdAt = raw.created_at || raw.createdAt || new Date().toISOString();
-  const updatedAt = raw.updated_at || raw.updatedAt || createdAt;
-  const currency = String(raw.currency || raw.budget?.devise || 'USD').toUpperCase() === 'CDF' ? 'CDF' : 'USD';
-  const budgetMin = raw.budget_min !== undefined ? raw.budget_min : raw.budget?.min ?? null;
-  const budgetMax = Number(raw.budget_max ?? raw.budget?.max ?? 0) || 0;
-  return {
-    ...raw,
-    reference: raw.reference || `KIN-CONC-${new Date(createdAt).getFullYear()}-${String(raw.id || '').slice(-4).toUpperCase()}`,
-    currency,
-    services: Array.isArray(raw.services) ? raw.services : ['Recherche de biens'],
-    projet: raw.project_type || raw.projet || 'Acheter',
-    typeBien: raw.property_type || raw.typeBien || 'Appartement',
-    localisation: {
-      commune: raw.commune || raw.localisation?.commune || 'Gombe',
-      quartier: raw.quartier || raw.localisation?.quartier || undefined
-    },
-    budget: {
-      min: budgetMin !== null && budgetMin !== undefined ? Number(budgetMin) : undefined,
-      max: budgetMax,
-      devise: currency
-    },
-    caracteristiques: {
-      chambres: raw.bedrooms !== null && raw.bedrooms !== undefined ? Number(raw.bedrooms) : raw.caracteristiques?.chambres,
-      sallesDeBain: raw.bathrooms !== null && raw.bathrooms !== undefined ? Number(raw.bathrooms) : raw.caracteristiques?.sallesDeBain,
-      parking: Boolean(raw.parking ?? raw.caracteristiques?.parking),
-      meuble: Boolean(raw.furnished ?? raw.caracteristiques?.meuble)
-    },
-    client: {
-      nomComplet: raw.full_name || raw.client?.nomComplet || 'Client Kinimmo',
-      telephone: raw.phone || raw.client?.telephone || '',
-      whatsapp: raw.whatsapp || raw.client?.whatsapp || undefined,
-      email: raw.email || raw.client?.email || '',
-      message: raw.description || raw.notes || raw.client?.message || undefined
-    },
-    created_at: createdAt,
-    updated_at: updatedAt,
-    createdAt,
-    updatedAt
-  };
 };
 
-const handleGetConciergeRequests = async (req: Request, res: Response) => {
-  try {
-    const user = getAuthUser(req);
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Authentification requise pour consulter les demandes de conciergerie.'
+app.get('/api/concierge-requests/:id/matches', handleGetConciergeMatchesServer);
+app.get('/api/concierge/requests/:id/matches', handleGetConciergeMatchesServer);
+
+// 6. Envoi de biens proposés validés par l'équipe au client
+const handleSendConciergeProposalsServer = (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentification requise.' });
+  }
+  if (!['admin', 'agent'].includes(user.role)) {
+    return res.status(403).json({ success: false, error: 'Accès réservé à l’équipe Kinimmo.' });
+  }
+  const { id } = req.params;
+  const dossier = inMemoryRequests.find((r) => r.id === id);
+  if (!dossier) {
+    return res.status(404).json({ success: false, error: 'Demande introuvable.' });
+  }
+  if (user.role === 'agent' && dossier.assigned_agent_id !== user.id) {
+    return res.status(403).json({ success: false, error: 'Accès interdit à ce dossier.' });
+  }
+
+  const { propertyIds, proposals: rawProposals, teamNote } = req.body || {};
+  const items =
+    Array.isArray(rawProposals) && rawProposals.length > 0
+      ? rawProposals.map((p: any) => ({
+          propertyId: String(p.propertyId || p.property_id || '').trim(),
+          score: Number(p.score ?? p.match_score ?? 0) || 0,
+          reasons: Array.isArray(p.reasons) ? p.reasons : Array.isArray(p.match_reasons) ? p.match_reasons : [],
+        }))
+      : Array.isArray(propertyIds)
+      ? propertyIds.map((pid: any) => ({ propertyId: String(pid).trim(), score: 0, reasons: [] as string[] }))
+      : [];
+
+  const validItems = items.filter((i: any) => i.propertyId);
+  if (validItems.length === 0) {
+    return res.status(400).json({ success: false, error: 'Sélectionnez au moins un bien à proposer au client.' });
+  }
+
+  const cleanNote = teamNote ? sanitizeString(String(teamNote)).slice(0, 1000) : null;
+  const actorName = user.name || user.email || 'Équipe Kinimmo';
+  const addedIds: string[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (const item of validItems) {
+    const prop = inMemoryProperties.find((p) => p.id === item.propertyId);
+    if (!prop) continue;
+
+    let score = item.score;
+    let reasons = item.reasons;
+    if (!score || reasons.length === 0) {
+      const computed = findMatchingProperties(dossier, [prop], {
+        minScore: 0,
+        limit: 1,
+        exchangeRate: getActiveExchangeRateServer(),
+      })[0];
+      if (computed) {
+        score = computed.score;
+        reasons = computed.breakdown.reasons;
+      }
+    }
+
+    const existingIdx = inMemoryConciergeProposals.findIndex(
+      (p) => p.request_id === id && p.property_id === item.propertyId
+    );
+    if (existingIdx >= 0) {
+      inMemoryConciergeProposals[existingIdx] = {
+        ...inMemoryConciergeProposals[existingIdx],
+        match_score: Math.round(score),
+        match_reasons: reasons,
+        proposed_by: user.id,
+        proposed_by_name: actorName,
+        team_note: cleanNote ?? inMemoryConciergeProposals[existingIdx].team_note ?? null,
+        updated_at: nowIso,
+      };
+    } else {
+      inMemoryConciergeProposals.push({
+        id: `cp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        request_id: id,
+        property_id: item.propertyId,
+        match_score: Math.round(score),
+        match_reasons: reasons,
+        proposed_by: user.id,
+        proposed_by_name: actorName,
+        team_note: cleanNote,
+        client_status: 'pending',
+        client_comment: null,
+        responded_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
       });
     }
-    if (!['admin', 'agent'].includes(user.role)) {
-      return res.status(403).json({
-        success: false,
-        error: 'Accès interdit : privilèges insuffisants.'
-      });
-    }
+    addedIds.push(item.propertyId);
+  }
 
-    let list: ConciergerieRequest[] = inMemoryRequests.map(serializeConciergeForPreview);
+  if (addedIds.length === 0) {
+    return res.status(400).json({ success: false, error: 'Aucun bien valide trouvé parmi la sélection.' });
+  }
 
-    // SÉCURITÉ : Un agent ne peut accéder qu'aux demandes qui lui sont attribuées
-    if (user.role === 'agent') {
-      list = list.filter((r) => r.assigned_agent_id === user.id);
-    }
+  saveLocalJsonArray(LOCAL_CONCIERGE_PROPOSALS_FILE, inMemoryConciergeProposals);
 
-    return res.json({
-      success: true,
-      count: list.length,
-      data: list
+  const curStatus = normalizeConciergeStatusP2(dossier.status);
+  const nextStatus: ConciergeCanonicalStatus =
+    curStatus === 'terminee' || curStatus === 'annulee' ? curStatus : 'proposition_envoyee';
+  dossier.status = nextStatus;
+  dossier.matched_property_ids = [
+    ...new Set([...(Array.isArray(dossier.matched_property_ids) ? dossier.matched_property_ids : []), ...addedIds]),
+  ];
+  dossier.updated_at = nowIso;
+  dossier.updatedAt = nowIso;
+  saveLocalRequests(inMemoryRequests);
+
+  appendConciergeHistoryEntry(id, {
+    eventType: 'proposal_sent',
+    label: `${addedIds.length} bien${addedIds.length > 1 ? 's proposés' : ' proposé'} au client`,
+    details: cleanNote,
+    actorRole: user.role === 'admin' ? 'admin' : 'agent',
+    actorName,
+  });
+
+  if (cleanNote) {
+    inMemoryConciergeMessages.push({
+      id: `cm_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      request_id: id,
+      sender_role: user.role === 'admin' ? 'admin' : 'agent',
+      sender_id: user.id,
+      sender_name: actorName,
+      message: cleanNote,
+      created_at: nowIso,
     });
-  } catch (error: any) {
-    return res.status(500).json({ success: false, error: error?.message });
+    saveLocalJsonArray(LOCAL_CONCIERGE_MESSAGES_FILE, inMemoryConciergeMessages);
   }
+
+  if (dossier.user_id) {
+    pushConciergeInAppNotification({
+      userIds: [dossier.user_id],
+      title: `Nouvelle proposition • ${dossier.reference}`,
+      message: `${addedIds.length} bien${addedIds.length > 1 ? 's sélectionnés' : ' sélectionné'} pour votre demande.`,
+      link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(dossier.reference || '')}`,
+      metadata: { requestId: id, reference: dossier.reference, count: addedIds.length },
+    });
+  }
+
+  return res.status(201).json({
+    success: true,
+    message: `${addedIds.length} bien${addedIds.length > 1 ? 's envoyés' : ' envoyé'} au client.`,
+    data: {
+      status: nextStatus,
+      ...loadConciergeDossierDetails(id),
+    },
+  });
 };
 
-app.get('/api/concierge-requests', handleGetConciergeRequests);
-app.get('/api/concierge/requests', handleGetConciergeRequests);
-app.get('/api/conciergerie', handleGetConciergeRequests);
+app.post('/api/concierge-requests/:id/proposals', handleSendConciergeProposalsServer);
+app.post('/api/concierge/requests/:id/proposals', handleSendConciergeProposalsServer);
 
-// 3. Mise à jour de statut, agent ou modification complète de la demande
+// 7. Envoi de message équipe -> client
+const handleSendStaffConciergeMessageServer = (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentification requise.' });
+  }
+  if (!['admin', 'agent'].includes(user.role)) {
+    return res.status(403).json({ success: false, error: 'Accès réservé à l’équipe Kinimmo.' });
+  }
+  const { id } = req.params;
+  const dossier = inMemoryRequests.find((r) => r.id === id);
+  if (!dossier) {
+    return res.status(404).json({ success: false, error: 'Demande introuvable.' });
+  }
+  if (user.role === 'agent' && dossier.assigned_agent_id !== user.id) {
+    return res.status(403).json({ success: false, error: 'Accès interdit à ce dossier.' });
+  }
+
+  const cleanMessage = sanitizeString(String((req.body as any)?.message || ''));
+  if (!cleanMessage || cleanMessage.length < 2) {
+    return res.status(400).json({ success: false, error: 'Le message est vide.' });
+  }
+
+  const actorName = user.name || user.email || 'Conseiller Kinimmo';
+  const nowIso = new Date().toISOString();
+  inMemoryConciergeMessages.push({
+    id: `cm_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    request_id: id,
+    sender_role: user.role === 'admin' ? 'admin' : 'agent',
+    sender_id: user.id,
+    sender_name: actorName,
+    message: cleanMessage.slice(0, 2000),
+    created_at: nowIso,
+  });
+  saveLocalJsonArray(LOCAL_CONCIERGE_MESSAGES_FILE, inMemoryConciergeMessages);
+
+  appendConciergeHistoryEntry(id, {
+    eventType: 'message',
+    label: `Message de ${actorName}`,
+    details: cleanMessage.slice(0, 140),
+    actorRole: user.role === 'admin' ? 'admin' : 'agent',
+    actorName,
+  });
+
+  if (dossier.user_id) {
+    pushConciergeInAppNotification({
+      userIds: [dossier.user_id],
+      title: `Réponse Conciergerie (${dossier.reference})`,
+      message: `${actorName} : "${cleanMessage.slice(0, 90)}"`,
+      link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(dossier.reference || '')}`,
+      metadata: { requestId: id, reference: dossier.reference },
+    });
+  }
+
+  return res.status(201).json({
+    success: true,
+    message: 'Message envoyé au client.',
+    data: loadConciergeDossierDetails(id),
+  });
+};
+
+app.post('/api/concierge-requests/:id/messages', handleSendStaffConciergeMessageServer);
+app.post('/api/concierge/requests/:id/messages', handleSendStaffConciergeMessageServer);
+
+// 8. Consultation détaillée d'un dossier côté équipe
+const handleGetConciergeRequestDetailServer = (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentification requise.' });
+  }
+  if (!['admin', 'agent'].includes(user.role)) {
+    return res.status(403).json({ success: false, error: 'Accès interdit.' });
+  }
+  const { id } = req.params;
+  const dossier = inMemoryRequests.find((r) => r.id === id);
+  if (!dossier) {
+    return res.status(404).json({ success: false, error: 'Demande de conciergerie introuvable.' });
+  }
+  if (user.role === 'agent' && dossier.assigned_agent_id !== user.id) {
+    return res.status(403).json({ success: false, error: 'Accès interdit à ce dossier.' });
+  }
+
+  const visits = inMemoryVisits.filter((v) => v.request_id === id);
+  const details = loadConciergeDossierDetails(id);
+
+  return res.json({
+    success: true,
+    data: {
+      ...serializeConciergeForPreview(dossier, { includeAdminNotes: true }),
+      visits,
+      ...details,
+    },
+  });
+};
+
+app.get('/api/concierge-requests/:id', handleGetConciergeRequestDetailServer);
+app.get('/api/concierge/requests/:id', handleGetConciergeRequestDetailServer);
+
+// 9. Mise à jour de statut, attribution équipe ou modification complète de la demande
 const handleUpdateConciergeRequest = async (req: Request, res: Response) => {
   try {
     const user = getAuthUser(req);
     if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'Authentification requise pour modifier une demande de conciergerie.'
+        error: 'Authentification requise pour modifier une demande de conciergerie.',
       });
     }
 
     if (user.role !== 'admin' && user.role !== 'agent') {
       return res.status(403).json({
         success: false,
-        error: 'Accès interdit : Seuls les administrateurs ou agents assignés peuvent modifier une demande.'
+        error: 'Accès interdit : Seuls les administrateurs ou agents assignés peuvent modifier une demande.',
       });
     }
 
@@ -3304,92 +4033,159 @@ const handleUpdateConciergeRequest = async (req: Request, res: Response) => {
       if (reqItem.assigned_agent_id !== user.id) {
         return res.status(403).json({
           success: false,
-          error: 'Accès interdit : vous ne pouvez mettre à jour que les demandes qui vous sont attribuées.'
+          error: 'Accès interdit : vous ne pouvez mettre à jour que les demandes qui vous sont attribuées.',
         });
       }
       if (body.assigned_agent_id !== undefined) {
         return res.status(403).json({
           success: false,
-          error: 'Accès interdit : seul un administrateur peut réattribuer une demande.'
+          error: 'Accès interdit : seul un administrateur peut réattribuer une demande.',
         });
       }
     }
 
     const previousAgentId = reqItem.assigned_agent_id;
+    const prevCanonicalStatus = normalizeConciergeStatusP2(reqItem.status);
+    const actorName = user.name || user.email || 'Équipe Kinimmo';
+    const nowIso = new Date().toISOString();
 
-    const validStatuses: ConciergeRequestStatus[] = [
-      'new',
-      'searching',
-      'properties_found',
-      'visit_scheduled',
-      'negotiation',
-      'completed',
-      'cancelled'
-    ];
-
-    if (body.status) {
-      let mappedStatus = body.status;
-      if (body.status === 'nouveau') mappedStatus = 'new';
-      else if (body.status === 'en_cours') mappedStatus = 'searching';
-      else if (body.status === 'traite') mappedStatus = 'completed';
-      else if (body.status === 'archive') mappedStatus = 'cancelled';
-
-      if (validStatuses.includes(mappedStatus)) {
-        reqItem.status = mappedStatus;
-      }
+    let nextCanonicalStatus: ConciergeCanonicalStatus | null = null;
+    if (body.status !== undefined) {
+      nextCanonicalStatus = normalizeConciergeStatusP2(body.status);
+      reqItem.status = nextCanonicalStatus;
     }
 
-    // Champs éditables
-    if (body.full_name !== undefined) reqItem.full_name = String(body.full_name).trim();
-    if (body.phone !== undefined) reqItem.phone = String(body.phone).trim();
-    if (body.email !== undefined) reqItem.email = String(body.email).trim().toLowerCase();
-    if (body.project_type !== undefined) reqItem.project_type = body.project_type;
-    if (body.property_type !== undefined) reqItem.property_type = body.property_type;
-    if (body.commune !== undefined) reqItem.commune = body.commune;
-    if (body.quartier !== undefined) reqItem.quartier = body.quartier;
-    if (body.budget_min !== undefined) reqItem.budget_min = Number(body.budget_min) || 0;
+    if (body.full_name !== undefined) reqItem.full_name = sanitizeString(String(body.full_name));
+    if (body.phone !== undefined) reqItem.phone = sanitizeString(String(body.phone));
+    if (body.email !== undefined) reqItem.email = sanitizeString(String(body.email)).toLowerCase();
+    if (body.service_type !== undefined) reqItem.service_type = normalizeServiceLabel(body.service_type);
+    if (body.project_type !== undefined) reqItem.project_type = sanitizeString(String(body.project_type));
+    if (body.property_type !== undefined) reqItem.property_type = sanitizeString(String(body.property_type));
+    if (body.commune !== undefined) reqItem.commune = sanitizeString(String(body.commune));
+    if (body.quartier !== undefined) reqItem.quartier = body.quartier ? sanitizeString(String(body.quartier)) : null;
+    if (body.budget_min !== undefined) {
+      reqItem.budget_min = body.budget_min !== null && body.budget_min !== '' ? Number(body.budget_min) : null;
+    }
     if (body.budget_max !== undefined) reqItem.budget_max = Number(body.budget_max) || 0;
     if (body.currency !== undefined) reqItem.currency = String(body.currency).toUpperCase() === 'CDF' ? 'CDF' : 'USD';
-    if (body.bedrooms !== undefined) reqItem.bedrooms = Number(body.bedrooms) || 0;
-    if (body.bathrooms !== undefined) reqItem.bathrooms = Number(body.bathrooms) || 0;
-    if (body.notes !== undefined) {
-      reqItem.notes = body.notes;
-      reqItem.description = body.notes;
+    if (body.bedrooms !== undefined) {
+      reqItem.bedrooms = body.bedrooms !== null && body.bedrooms !== '' ? Number(body.bedrooms) : null;
     }
-    if (body.assigned_agent_id !== undefined && user.role === 'admin') reqItem.assigned_agent_id = body.assigned_agent_id;
-    if (body.assigned_agent_name !== undefined && user.role === 'admin') reqItem.assigned_agent_name = body.assigned_agent_name;
+    if (body.bathrooms !== undefined) {
+      reqItem.bathrooms = body.bathrooms !== null && body.bathrooms !== '' ? Number(body.bathrooms) : null;
+    }
+    if (body.notes !== undefined || body.description !== undefined) {
+      const desc = body.description !== undefined ? body.description : body.notes;
+      reqItem.notes = desc;
+      reqItem.description = desc ? sanitizeString(String(desc)) : null;
+    }
     if (body.notesAdmin !== undefined) reqItem.notesAdmin = String(body.notesAdmin);
 
-    const synced = serializeConciergeForPreview(reqItem);
-    Object.assign(reqItem, synced);
+    let resolvedMember: { id: string; name: string; email?: string } | null = null;
+    if (body.assigned_agent_id !== undefined && user.role === 'admin') {
+      if (body.assigned_agent_id) {
+        const targetId = String(body.assigned_agent_id).trim();
+        const foundUser = inMemoryUsers.find((u) => u.id === targetId && (u.role === 'admin' || u.role === 'agent'));
+        const foundAgent = !foundUser
+          ? inMemoryAgents.find((a) => a.id === targetId || a.userId === targetId)
+          : null;
+        if (foundUser) {
+          resolvedMember = { id: foundUser.id, name: foundUser.name, email: foundUser.email };
+        } else if (foundAgent) {
+          resolvedMember = {
+            id: foundAgent.userId || foundAgent.id,
+            name: foundAgent.name,
+            email: foundAgent.email,
+          };
+        }
 
-    const nowIso = new Date().toISOString();
+        reqItem.assigned_agent_id = resolvedMember?.id || targetId;
+        reqItem.assigned_agent_name =
+          body.assigned_agent_name || resolvedMember?.name || 'Conseiller Kinimmo';
+        reqItem.assigned_by = user.id;
+        reqItem.assigned_at = nowIso;
+
+        if (body.status === undefined && prevCanonicalStatus === 'nouvelle') {
+          nextCanonicalStatus = 'en_cours';
+          reqItem.status = 'en_cours';
+        }
+      } else {
+        reqItem.assigned_agent_id = null;
+        reqItem.assigned_agent_name = null;
+        reqItem.assigned_by = null;
+        reqItem.assigned_at = null;
+      }
+    } else if (body.assigned_agent_name !== undefined && user.role === 'admin') {
+      reqItem.assigned_agent_name = body.assigned_agent_name;
+    }
+
+    const synced = serializeConciergeForPreview(reqItem, { includeAdminNotes: true });
+    Object.assign(reqItem, synced);
     reqItem.updated_at = nowIso;
     reqItem.updatedAt = nowIso;
-
     saveLocalRequests(inMemoryRequests);
 
-    if (body.assigned_agent_id && body.assigned_agent_id !== previousAgentId) {
-      try {
-        enqueueNotification({
-          event_type: 'agent_request_assigned',
-          recipient_type: 'agent',
-          recipient_id: body.assigned_agent_id,
-          recipient_name: body.assigned_agent_name || 'Agent Kinshasa',
-          recipient_email: `${body.assigned_agent_id}@kinimmo.cd`,
-          channel: 'email',
-          title: `[Kinimmo Agent] Nouvelle mission de Conciergerie #${reqItem.reference || reqItem.id}`,
-          content_text: `Bonjour ${body.assigned_agent_name || 'Agent'}, une nouvelle demande de conciergerie (#${reqItem.reference || reqItem.id}) pour ${reqItem.full_name} (${reqItem.project_type} - ${reqItem.property_type} à ${reqItem.commune}) vous a été attribuée par la Direction.`,
-          metadata: { requestId: reqItem.id, agentId: body.assigned_agent_id }
+    if (nextCanonicalStatus && nextCanonicalStatus !== prevCanonicalStatus) {
+      const labelFr = CONCIERGE_STATUS_LABELS_FR[nextCanonicalStatus] || nextCanonicalStatus;
+      appendConciergeHistoryEntry(id, {
+        eventType: 'status_changed',
+        label: `Statut mis à jour : ${labelFr}`,
+        actorRole: user.role === 'admin' ? 'admin' : 'agent',
+        actorName,
+      });
+      if (reqItem.user_id) {
+        pushConciergeInAppNotification({
+          userIds: [reqItem.user_id],
+          title: `Mise à jour dossier ${reqItem.reference}`,
+          message: `Votre demande est maintenant au statut « ${labelFr} ».`,
+          link: `/conciergerie?tab=suivi&ref=${encodeURIComponent(reqItem.reference || '')}`,
+          metadata: { requestId: id, status: nextCanonicalStatus },
         });
-      } catch (notifErr) {
-        console.warn('Erreur notification agent:', notifErr);
       }
     }
 
-    return res.json({ success: true, message: 'Demande mise à jour avec succès.', data: reqItem });
+    if (body.assigned_agent_id !== undefined && reqItem.assigned_agent_id !== previousAgentId) {
+      appendConciergeHistoryEntry(id, {
+        eventType: 'assigned',
+        label: reqItem.assigned_agent_name
+          ? `Dossier attribué à ${reqItem.assigned_agent_name}`
+          : 'Attribution retirée',
+        actorRole: 'admin',
+        actorName,
+      });
+
+      if (reqItem.assigned_agent_id) {
+        try {
+          enqueueNotification({
+            event_type: 'agent_request_assigned',
+            recipient_type: 'agent',
+            recipient_id: reqItem.assigned_agent_id,
+            recipient_name: reqItem.assigned_agent_name || 'Conseiller Kinimmo',
+            recipient_email: resolvedMember?.email || `${reqItem.assigned_agent_id}@kinimmo.cd`,
+            channel: 'email',
+            title: `[Kinimmo] Dossier Conciergerie #${reqItem.reference} attribué`,
+            content_text: `Bonjour ${reqItem.assigned_agent_name || ''}, le dossier #${reqItem.reference} (${reqItem.full_name}, ${reqItem.commune}) vous a été attribué.`,
+            metadata: { requestId: reqItem.id, agentId: reqItem.assigned_agent_id },
+          });
+        } catch {}
+
+        pushConciergeInAppNotification({
+          userIds: [reqItem.assigned_agent_id],
+          title: `Dossier Conciergerie attribué • ${reqItem.reference}`,
+          message: `${reqItem.full_name} (${reqItem.service_type || 'Demande'}) à ${reqItem.commune}.`,
+          link: '/admin/conciergerie',
+          metadata: { requestId: id, reference: reqItem.reference },
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: 'Demande mise à jour avec succès.',
+      data: serializeConciergeForPreview(reqItem, { includeAdminNotes: true }),
+    });
   } catch (error: any) {
-    return res.status(500).json({ success: false, error: error?.message });
+    return res.status(500).json({ success: false, error: 'Erreur lors de la mise à jour.' });
   }
 };
 
@@ -9679,7 +10475,6 @@ app.get('/api/users/:id', (req: Request, res: Response) => {
     return res.json({ success: true, user: sanitizeUser(target) });
   }
   const targetRole = String(target.role || 'user').trim().toLowerCase();
-  const isIndividual = targetRole === 'user' || targetRole === 'owner';
   return res.json({
     success: true,
     user: {
@@ -9691,13 +10486,6 @@ app.get('/api/users/:id', (req: Request, res: Response) => {
       avatar: target.avatar,
       isVerified: Boolean(target.isVerified),
       canContactWhatsapp: Boolean(target.whatsapp || target.phone),
-      ...(!isIndividual
-        ? {
-            phone: target.phone,
-            whatsapp: target.whatsapp,
-            email: target.email,
-          }
-        : {}),
     }
   });
 });
@@ -9785,6 +10573,20 @@ app.get('/api/admin/users', (req: Request, res: Response) => {
   if (user.role !== 'admin') return res.status(403).json({ success: false, error: 'Accès réservé aux administrateurs.' });
   return res.json({ success: true, count: inMemoryUsers.length, users: inMemoryUsers.map(sanitizeUser) });
 });
+
+const handleAdminConnectedSessions = (req: Request, res: Response) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ success: false, error: 'Authentification requise.' });
+  if (user.role !== 'admin') return res.status(403).json({ success: false, error: 'Accès réservé aux administrateurs.' });
+  const result = listConnectedUsersForAdmin(inMemoryUsers);
+  return res.json({
+    success: true,
+    ...result,
+  });
+};
+
+app.get('/api/admin/sessions', handleAdminConnectedSessions);
+app.get('/api/v1/admin/sessions', handleAdminConnectedSessions);
 
 app.post('/api/admin/users', async (req: Request, res: Response) => {
   const admin = getAuthUser(req);
